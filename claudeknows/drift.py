@@ -427,11 +427,12 @@ def file_id(path):
 
 
 def run_labeller_check(models_dir, manifest, gold_samps, detector_id, make_labellers,
-                       own_root=None, extra_id=None, classes=OBJECT_NAMES, log=print):
+                       own_root=None, extra_id=None, classes=OBJECT_NAMES, modes_fn=None, log=print):
     """Labeller check with a cache (Drive `labeller_check.json`): the labellers run only when
     the gold set, the detector version (or `extra_id`, e.g. OWLv2 queries) changed.
     make_labellers() -> (det, owl, det_cut). The OWLv2-on-footage block is rebuilt every time
-    from `gold_answers.json` (cheap). Saves and returns the report lines."""
+    from `gold_answers.json` (cheap). modes_fn(gold_samps) -> `owlquery.compare_modes` result
+    adds one row per OWLv2 mode (task 29g; cached with the rest). Saves and returns the report lines."""
     models_dir = Path(models_dir)
     path = models_dir / LABELLER_FILE
     old = _read(path, {})
@@ -442,7 +443,15 @@ def run_labeller_check(models_dir, manifest, gold_samps, detector_id, make_label
     else:
         det, owl, det_cut = make_labellers()
         res = labeller_check(gold_samps, det, owl, det_cut, classes=classes)
+        if modes_fn is not None:
+            res["owl_modes"] = modes_fn(gold_samps)
     lines = labeller_lines(res, classes)
+    if res.get("owl_modes"):
+        from .owlquery import compare_lines
+        modes = {m: {float(k): v for k, v in d.items()} for m, d in res["owl_modes"].items()}
+        lines += compare_lines(modes, f"{res['photos']} gold photos", classes)
+        lines.append("  note: the gold boxes were drawn by OWLv2 in 'text' mode, so 'text' is favoured here; "
+                     "for keys look at whether 'mix' finds as many boxes with few extra ones")
     o_lines, sugg = owl_footage_lines(owl_footage(_read(models_dir / GOLD_ANSWERS, {}), manifest, own_root, classes))
     lines += o_lines + sugg
     _write(path, {"key": key, "date": date.today().isoformat(), "result": res, "lines": lines})

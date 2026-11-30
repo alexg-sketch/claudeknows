@@ -1,5 +1,49 @@
 # Progress log
 
+## 2026-11-30
+**This includes everything from PRs #55, #57, #58, #59, #60, #61, #62, #63, #64, #65, #66, #67, #68, #69, #70 and #71.**
+Merging this one is enough; the others will close automatically. (#71, the newest research PR, already contained all the
+others, so today's branch started from it.) `main` already contains everything the roadmap marked as done before #55; the
+rest (29c, 29d, 29e, 29f, the 11-19 resume fix, and now 29g) comes in with this PR.
+
+**Done: task 29g, OWLv2 "text + examples" mode** (with the 11-28 research refinement). **Off by default.**
+- Why: OWLv2 alone decides which key boxes exist (the internet photos have no key boxes), and today it is asked with one
+  sentence ("a bunch of keys"). It can also be shown example pictures. The examples are the boxes you said "yes" to in
+  the review questions (the only checked key boxes from your own rooms) plus internet boxes of bottles and shoes from the
+  training photos. Gold photos and test photos are never used as examples.
+- Three modes: `"text"` (sentence only, exactly as before; checked by a test against the old code), `"mix"` (half
+  sentence, half pictures) and `"examples"` (pictures only). Up to 20 examples per object; an object with fewer than 3
+  stays text-only and the log says so.
+- Picking the right spot in each example photo follows Google's own reference code: among the spots whose box matches
+  the example box well, take the one least like the average spot (the others are mostly background). Examples whose box
+  OWLv2 cannot match at all are skipped and counted.
+- Saved once in Drive (`claudeknows_models/owl_queries.pt`, with the example files, their fingerprints and the model
+  name) and reused. It is rebuilt (version + 1) only while an object has fewer than 20 examples and a new example
+  exists, e.g. after you answer "yes" to new key questions. The loop summary says e.g. "OWLv2 queries version 2, mode
+  mix (keys: 7 examples; ...)" so a change of labeller is never silent.
+- How to judge it (report only, never switches by itself):
+  - In the labeller check on your gold photos (29f), one row per mode with precision/recall at cut-offs 0.15-0.6, with
+    a note that "text" is favoured there (OWLv2 text mode drew the gold boxes).
+  - Optional notebook step (`RUN_OWL_COMPARE = True`): the same table on ~120 held-out Open Images *validation* photos
+    (never trained on). Small change from the plan: the validation set has only 2 photos labelled "water bottle", so any
+    "Bottle" box counts there. Checked here: the downloader fetches validation photos fine.
+  - If a mode finds clearly more boxes at similar precision it prints a suggestion; you decide.
+- Where: notebook `learning_loop.ipynb` settings `OWL_MODE = "text"` and `RUN_OWL_COMPARE = False`; command line
+  `python -m claudeknows.autobox run --owl-mode mix --queries .../owl_queries.pt`; `python -m claudeknows.owlquery
+  show|compare`. Code: `owlquery.py` (new), `autobox.load_owl/make_detect/modes_detect`, `loop.owl_queries`,
+  `colab_label_fn(owl_mode=...)`, `colab_labeller_fn(owl_mode=...)`, `drift.run_labeller_check(modes_fn=...)`.
+- Tests: 18 new, using a tiny randomly made OWLv2 (no download). All tests pass (see PR).
+
+**Next**
+- 29h (failing notebook steps stop "Run all"), 29i, 29j (all three before your first real walk), then 29k, 29l, 29m.
+
+**For Alex to decide**
+- Nothing blocking. Keep `OWL_MODE = "text"` for now: "mix" can only help keys once you have answered some key
+  questions after a walk. After that, try one loop run with `OWL_MODE = "mix"` and `RUN_OWL_COMPARE = True` and look at
+  the OWLv2 table in the summary.
+- Authorship check: every commit on main and on this branch is by Claude or Alex (GitHub web-merges by "GitHub"), so
+  running the notebooks is fine.
+
 ## 2026-11-27
 **This includes everything from PRs #55, #57, #58, #59, #60, #61, #62, #63, #64, #65, #66, #67 and #68.** Merging this
 one is enough; the others will close automatically. (#68, the newest research PR, already contained all the others, so

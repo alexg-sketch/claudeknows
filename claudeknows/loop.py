@@ -182,6 +182,8 @@ def run_loop(walks_src, models_dir, *, label_fn=None, retrain_fn=None, frames_di
         lines.append(f"{d.name}: {s['agreed']} boxes both labellers agreed on; frames: {s[TRAIN]} "
                      f"for training, {s[HELD]} waiting for your answers, {s['empty']} with nothing found")
 
+    if getattr(label_fn, "owl_line", None):
+        lines.append(label_fn.owl_line)  # OWLv2 mode / queries version (task 29g)
     counts, keys = new_box_counts(frames_dir, models_dir)
     go, why = should_retrain(counts, min_total=min_total, covered=covered)
     lines.append(why)
@@ -214,22 +216,54 @@ def run_loop(walks_src, models_dir, *, label_fn=None, retrain_fn=None, frames_di
     return {"summary": lines, "retrained": go, "result": result, "questions": qs}
 
 
-def colab_label_fn(checkpoint):
-    """label_fn for Colab: the current detector + OWLv2 (needs `transformers`)."""
-    from .autobox import owl_detector
+def owl_queries(owl_model, models_dir, frames_dir, mode, train_root="data/detection", gold_dir=None,
+                log=print):
+    """The saved OWLv2 example queries (task 29g), rebuilt only when needed. owl_model =
+    `autobox.load_owl()`. Examples: Alex's "yes" boxes from walks + Open Images train boxes."""
+    from . import gold, owlquery
+    from .autobox import OWL_MODEL
+    manifest = gold.load_gold(gold_dir) if gold_dir else None
+    cands = (owlquery.walk_examples(frames_dir, manifest)
+             + owlquery.web_examples(owlquery.train_split(train_root, log=lambda *_: None), manifest))
+    model, processor, device = owl_model
+    return owlquery.prepare_queries(
+        Path(models_dir) / owlquery.QUERY_FILE, cands,
+        lambda im, label, box: owlquery.embed_example(model, processor, device, im, label, box),
+        lambda label: owlquery.text_embedding(model, processor, device, label),
+        mode, OWL_MODEL, log=log)
+
+
+def colab_label_fn(checkpoint, owl_mode="text", models_dir=None, frames_dir=None,
+                   train_root="data/detection", gold_dir=None, log=print):
+    """label_fn for Colab: the current detector + OWLv2 (needs `transformers`).
+    owl_mode "mix"/"examples" asks OWLv2 with text + example pictures (task 29g); the
+    function's `owl_line` attribute goes into the loop summary."""
+    from .autobox import load_owl, make_detect
     from .detector import _cut, detect, load_detector
+    from .owlquery import summary_line
     from .selflabel import LOW_SCORE, label_walk, review_loss
     model, classes = load_detector(checkpoint)
-    owl = owl_detector()
-    return lambda d: label_walk(d, lambda im: detect(model, im, classes, min_score=LOW_SCORE), owl,
-                                lambda l: _cut(model, l, None),
-                                loss_fn=lambda im, boxes: review_loss(model, im, boxes, classes))
+    owl_model = load_owl()
+    queries = (owl_queries(owl_model, models_dir, frames_dir, owl_mode, train_root, gold_dir, log)
+               if owl_mode != "text" else None)
+    owl = make_detect(*owl_model, queries=queries, mode=owl_mode)
+
+    def fn(d):
+        return label_walk(d, lambda im: detect(model, im, classes, min_score=LOW_SCORE), owl,
+                          lambda l: _cut(model, l, None),
+                          loss_fn=lambda im, boxes: review_loss(model, im, boxes, classes))
+
+    fn.owl_line = summary_line(queries, owl_mode)
+    return fn
 
 
-def colab_labeller_fn(models_dir, gold_dir, checkpoint, own_root="data/detection/own", log=print):
+def colab_labeller_fn(models_dir, gold_dir, checkpoint, own_root="data/detection/own", owl_mode="text",
+                      log=print):
     """labeller_fn for Colab (task 29f): the CURRENT model (after any promotion) and OWLv2
-    on the gold photos. They are loaded only when the gold set or the model changed."""
-    from . import drift, gold
+    on the gold photos. They are loaded only when the gold set, the model or the OWLv2
+    queries (task 29g) changed. With a saved queries file, the gold table also gets one
+    row per OWLv2 mode (report only)."""
+    from . import drift, gold, owlquery
 
     def run():
         manifest = gold.load_gold(gold_dir)
@@ -240,17 +274,32 @@ def colab_labeller_fn(models_dir, gold_dir, checkpoint, own_root="data/detection
         if problems:
             log(f"labeller check skipped: the gold set has problems ({problems[0]})")
             return []
+        queries = owlquery.load_queries(Path(models_dir) / owlquery.QUERY_FILE)
+        cache = {}
+
+        def owl_model():
+            if "owl" not in cache:
+                from .autobox import load_owl
+                cache["owl"] = load_owl()
+            return cache["owl"]
 
         def make():
-            from .autobox import owl_detector
+            from .autobox import make_detect
             from .detector import _cut, detect, load_detector
             from .selflabel import LOW_SCORE
             model, classes = load_detector(checkpoint)
-            return (lambda im: detect(model, im, classes, min_score=LOW_SCORE), owl_detector(),
+            return (lambda im: detect(model, im, classes, min_score=LOW_SCORE),
+                    make_detect(*owl_model(), queries=queries, mode=owl_mode),
                     lambda l: _cut(model, l, None))
 
+        def modes(samps):
+            from .autobox import modes_detect
+            return owlquery.compare_modes(samps, modes_detect(*owl_model(), queries))
+
         return drift.run_labeller_check(models_dir, manifest, gold.gold_samples(manifest, gold_dir),
-                                        drift.file_id(checkpoint), make, own_root=own_root, log=log)
+                                        drift.file_id(checkpoint), make, own_root=own_root,
+                                        extra_id=owlquery.query_id(queries, owl_mode),
+                                        modes_fn=modes if queries is not None else None, log=log)
 
     return run
 
