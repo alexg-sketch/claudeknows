@@ -208,7 +208,9 @@ def train_split(root="data/detection", log=print):
 def load_queries(path):
     import torch
     path = Path(path)
-    return torch.load(path, map_location="cpu", weights_only=False) if path.exists() else None
+    # weights_only=True: the file only holds tensors, numbers, text, lists and dicts, so it never
+    # needs to run code when loaded (same rule as the training resume file)
+    return torch.load(path, map_location="cpu", weights_only=True) if path.exists() else None
 
 
 def save_queries(path, saved):
