@@ -3,6 +3,67 @@
 Daily notes from the research advisor. The dev routine reads the roadmap tasks tagged
 `[research YYYY-MM-DD]`; this file holds the reasoning and sources behind them.
 
+## 2026-11-30
+
+**Summary.** Fifteen pull requests are open; the newest, #70 (research 11-28), already contains #69, #68, #67, #66, #65, #64, #63,
+#62, #61, #60, #59, #58, #57 and #55, so I started from it. The dev routine builds **29g** today. Today I looked at a question no
+earlier entry covered: **keys are the rarest object in training, and nothing in the training code makes up for it.** Each epoch
+shows every photo once (`DataLoader(shuffle=True)`), so keys (~100-150 Open Images photos vs ~300 bottles and ~300 shoes, before
+Alex's footage) get the fewest updates; and the composite paste (on at 0.3 in the spatial notebook) picks a crop uniformly over
+all *boxes* (`CompositePaste`: `rng.choice(self.pool)`), and Footwear photos often have two or more boxes while key photos have one,
+so pasted objects are mostly shoes. Both standard fixes are cheap and well supported: **repeat factor sampling** (RFS: photos with a
+rare object are shown a bit more often; LVIS paper, used in detectron2 and mmdetection) and **pasting rare objects more often**
+(Simple Copy-Paste reports its best rare-class result only together with RFS, +8.7 rare-class AP on LVIS; a 2025 paper, E-IRFS,
+points out that copy-paste on its own still follows the dataset's class frequencies). **One roadmap change:** new task **29m**,
+both as options (off by default), judged with the existing `detector compare` with keys as the object to watch. New-model scan:
+still no new Apache-2.0 detector (RF-DETR N-L stays the open option; YOLO26 AGPL-3.0) and no new official Depth Anything release.
+
+### Recommendations
+
+**1. Balance the rare object: repeat factor sampling + class-balanced pasting (new task 29m; small effort, low risk).**
+- What: (a) RFS. For each object c, f(c) = share of training photos that contain it; repeat factor r(c) = max(1, sqrt(t / f(c)));
+  a photo's factor is the largest r of the objects in it; each epoch a photo is used floor(r) times plus once more with chance
+  r - floor(r) (detectron2's `RepeatFactorTrainingSampler`, Apache-2.0, ~20 lines, no new library). (b) Balanced paste: the
+  composite step first picks an object class uniformly, then a random crop of that class, instead of a random box.
+- Why here: keys are the weakest object and the one Phase 2 worries about most (OWLv2 misses them; 29b, 29f, 29g all exist
+  because of it). Every other fix so far improves key *labels*; this one makes the detector *practise* keys more with the labels it
+  already has. With the expected counts (keys in ~18% of photos, bottles ~40%, shoes ~45%) and t = 0.5, key photos are shown
+  ~1.7x, bottles ~1.1x, shoes 1.05x: a mild nudge, not the heavy oversampling that over-fits small data. Capping r at 3 guards
+  against a tiny class being repeated many times (the classic failure of plain class-balanced sampling).
+- Expected gain: a few mAP points for keys (evidence is from LVIS-scale data, so the size here is a guess); little change for the
+  other two. Effort: ~40 lines + tests. Risk: low (off by default; one paired A/B decides). Cost: epochs get ~10-15% longer.
+  Licence: own code following detectron2 (Apache-2.0); torch only.
+- How to build it: see roadmap 29m.
+
+### Considered but not recommended
+- **Instance-aware RFS (IRFS 2023, E-IRFS 2025):** also count boxes, not just photos. Here that would *raise* shoes (many boxes per
+  photo), the opposite of what keys need; plain RFS is the right variant for 3 objects.
+- **Class-weighted loss / focal loss in the box head:** changes the loss for every object and interacts with the score cut-offs
+  (23m) and the 29f labeller numbers; sampling is the gentler, easier-to-judge change.
+- **Generated (diffusion) key images pasted in (X-Paste, Gen-n-Val):** big LVIS gains, but needs a generator in Colab, licence
+  checks on every model, and a quality filter; not worth it before 29m's simple version is measured.
+- **YOLO26 depth models:** fast and small, but Ultralytics is AGPL-3.0; not for commercial use without a paid licence.
+- **DepthART (6M-parameter Depth Anything):** still no licence or weights found.
+
+### For Alex to decide
+- Nothing new. Still open from earlier: hard photos in the gold set (11-26); 29h, 29i, 29j before your first real walk; RF-DETR /
+  DEIMv2 (10-16); Depth Anything V3 Small vs V2 Small (10-19); SAM 3 as a third labeller (11-07).
+
+### Sources
+- Repo: `claudeknows/detector.py` (`train_detector`, `epoch_loader`), `claudeknows/composite.py` (`crop_pool`, `CompositePaste`),
+  `notebooks/spatial_colab.ipynb` (`--composite 0.3`), ROADMAP notes of 2026-10-07 (photo counts per object).
+- detectron2 `RepeatFactorTrainingSampler` (Apache-2.0):
+  https://github.com/facebookresearch/detectron2/blob/main/detectron2/data/samplers/distributed_sampler.py
+- Gupta et al., LVIS (CVPR 2019), appendix on repeat factor sampling: https://arxiv.org/abs/1908.03195
+- Ghiasi et al., Simple Copy-Paste (CVPR 2021; copy-paste + RFS, +8.7 rare AP): https://arxiv.org/abs/2012.07177
+- E-IRFS (2025; copy-paste still follows class frequencies): https://arxiv.org/abs/2503.21893 ; IRFS (2023): https://arxiv.org/abs/2305.08069
+- Class imbalance in object detection, experimental study: https://arxiv.org/abs/2403.07113
+- AD-Det, dynamic class-balanced copy-paste (2025): https://arxiv.org/abs/2504.05601
+- X-Paste: https://arxiv.org/abs/2212.03863 ; Gen-n-Val: https://arxiv.org/abs/2506.04676
+- YOLO26 depth (Ultralytics, AGPL): https://www.ultralytics.com/blog/ultralytics-yolo26-now-supports-monocular-depth-estimation
+- Apache-2.0 detectors: https://roboflow.com/models-by-license/apache-2-0-licensed-object-detection
+- (arxiv.org was not reachable from this session; paper details are from search summaries.)
+
 ## 2026-11-28
 
 **Summary.** Fourteen pull requests are open; the newest, #69 (dev 11-27, task 29f), already contains #68, #67, #66, #65, #64, #63,
