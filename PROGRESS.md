@@ -32,7 +32,7 @@ rest (29c, 29d, 29e, 29f, the 11-19 resume fix, and now 29g) comes in with this 
   `python -m claudeknows.autobox run --owl-mode mix --queries .../owl_queries.pt`; `python -m claudeknows.owlquery
   show|compare`. Code: `owlquery.py` (new), `autobox.load_owl/make_detect/modes_detect`, `loop.owl_queries`,
   `colab_label_fn(owl_mode=...)`, `colab_labeller_fn(owl_mode=...)`, `drift.run_labeller_check(modes_fn=...)`.
-- Tests: 18 new, using a tiny randomly made OWLv2 (no download). All tests pass (see PR).
+- Tests: 18 new, using a tiny randomly made OWLv2 (no download). All 223 tests pass.
 
 **Next**
 - 29h (failing notebook steps stop "Run all"), 29i, 29j (all three before your first real walk), then 29k, 29l, 29m.
