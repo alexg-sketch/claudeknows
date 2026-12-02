@@ -171,6 +171,9 @@ def run_loop(walks_src, models_dir, *, label_fn=None, retrain_fn=None, frames_di
                          f"{r['duplicates']} near-duplicates dropped)")
     else:
         lines.append("no new walk videos")
+    from .walks import small_frame_walks
+    for name in small_frame_walks(frames_dir):
+        lines.append(f"walk {name}: frames stored at 256 px (imported before 2026-11-22)")
 
     waiting = [d for d in sorted(frames_dir.iterdir()) if d.is_dir()
                and not (d / LABELS_FILE).exists() and any(d.glob("*.jpg"))] if frames_dir.is_dir() else []
@@ -308,7 +311,7 @@ def colab_labeller_fn(models_dir, gold_dir, checkpoint, own_root="data/detection
 
 # Bump by one whenever a change to downloading, frame extraction, importing or auto-boxing
 # changes the photos/boxes made, so the saved snapshot below is rebuilt once (task 29d).
-PHOTO_PIPELINE_VERSION = 1
+PHOTO_PIPELINE_VERSION = 2  # 2 = task 29i: sharpest of 3 frames, blur check at 256 px
 SNAPSHOT_SUBDIR = "training_set"  # in Drive claudeknows_models/
 SNAPSHOT_TAR = "training_set.tar"
 SNAPSHOT_MANIFEST = "manifest.json"
@@ -322,11 +325,11 @@ def photo_settings(cap=300, negatives=120, fps=2.0):
     """Everything that decides HOW the original photos, frames and boxes are made. A change
     to any value rebuilds the snapshot (RESEARCH.md 2026-11-23)."""
     from .autobox import OWL_MODEL
-    from .detection_data import DETECT_SIDE
-    from .frames import BLUR_THRESHOLD
+    from .frames import BEST_OF, BLUR_SIDE, BLUR_THRESHOLD, DETECT_SIDE
     return {"cap": cap, "negatives": negatives, "owl_threshold": OWL_RUN_THRESHOLD,
             "owl_fill_threshold": OWL_FILL_THRESHOLD, "owl_model": OWL_MODEL, "fps": fps,
             "DETECT_SIDE": DETECT_SIDE, "BLUR_THRESHOLD": BLUR_THRESHOLD,
+            "BLUR_SIDE": BLUR_SIDE, "best_of": BEST_OF,
             "PHOTO_PIPELINE_VERSION": PHOTO_PIPELINE_VERSION}
 
 

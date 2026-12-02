@@ -1,5 +1,52 @@
 # Progress log
 
+## 2026-12-02
+**This includes everything from PRs #55, #57, #58, #59, #60, #61, #62, #63, #64, #65, #66, #67, #68, #69, #70, #71 and
+#72.** Merging this one is enough; the others will close automatically. (#72 already contained all the others, so today's
+branch started from it.) `main` already contains everything the roadmap marked as done up to 29b and the gold-set
+notebook; the rest (29c-29g, the 11-19 resume fix, and today's 29h and 29i) comes in with this PR.
+
+**Done: task 29h, a failing notebook step now stops "Run all"**
+- Why: in Colab, a line like `!python -m claudeknows ...` that fails only prints an error and the notebook carries on,
+  which is why your 11-18 crash only showed up much later, at the save step.
+- Now every notebook (spatial, learning loop, gold set, try-it, and the two older classifier notebooks) defines a small
+  helper `step(command, what)` in its first code cell. Every download, install, import, auto-box, training, report and
+  comparison line uses it. If one fails, the notebook stops right there with e.g. "Step 'train the detector' failed
+  (exit code 1), so the notebook stopped here. The lines just above say why. Fix or retry, then Runtime -> Run all
+  again." Training still resumes from Drive when you press Run all again.
+- Purely informational lines (`git log`, `ffmpeg -version`) stay as they were. Folder names are quoted safely.
+- Tests: no notebook has a bare `!python`, `!pip`, `!git clone` or `!git fetch` line left; the helper passes on success
+  and stops (naming the step) on failure.
+
+**Done: task 29i, walk frames at full detection size, fairer blur check, sharpest frame per half-second**
+- Why: walk-video frames were saved at 256 px (the old classifier size), while every other detection photo is 960 px.
+  Small or far keys were only a few pixels wide before OWLv2 and the detector even looked.
+- Now:
+  - Walk frames are saved at 960 px (never enlarged if the video is smaller). `python -m claudeknows.walks` has
+    `--max-side` and `--best-of`.
+  - The blur check always looks at a 256 px copy, so "blurry" means the same at any saved size (a big sharp frame
+    would otherwise look blurrier than a small one).
+  - For each kept frame, 3 neighbouring frames are read and only the sharpest is kept (a moving phone blurs many
+    frames). Same number of frames as before (~2 per second), just sharper ones. Also used for your own object videos.
+  - Walks imported before this change keep their frames (labels and your answers point to them). The loop summary
+    says "walk X: frames stored at 256 px (imported before 2026-11-22)" for each such walk.
+  - The saved training-photo snapshot in Drive (task 29d) will be rebuilt once on the next loop run, because the way
+    frames are made changed (photo pipeline version 2). Expect that run to take longer (photos re-downloaded and
+    auto-boxed once).
+  - ffmpeg frames are now read one at a time, so a long 4K walk no longer has to fit in Colab's memory.
+- Tests: 7 new (made-up videos, no real footage): big video -> 960 px frames, small video not enlarged; blur score
+  the same at any size; a video where only every 3rd frame is sharp keeps only sharp frames; `best_of=1` gives
+  byte-identical frames to the old code; old 256 px walks are named in the summary; the snapshot rebuilds.
+- Tests for both tasks: 10 new. All 233 tests pass.
+
+**Next**
+- 29j (remove OWLv2 duplicate boxes on walk frames, the last one before your first real walk), then 29k, 29l, 29m.
+
+**For Alex to decide**
+- Nothing blocking.
+- Authorship check: every commit on main and on this branch is by Claude or Alex (GitHub web-merges by "GitHub"), so
+  running the notebooks is fine.
+
 ## 2026-11-30
 **This includes everything from PRs #55, #57, #58, #59, #60, #61, #62, #63, #64, #65, #66, #67, #68, #69, #70 and #71.**
 Merging this one is enough; the others will close automatically. (#71, the newest research PR, already contained all the
