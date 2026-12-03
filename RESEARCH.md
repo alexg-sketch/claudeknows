@@ -3,6 +3,78 @@
 Daily notes from the research advisor. The dev routine reads the roadmap tasks tagged
 `[research YYYY-MM-DD]`; this file holds the reasoning and sources behind them.
 
+## 2026-12-03
+
+**Summary.** Eighteen pull requests are open; the newest, #73 (dev 12-02, tasks 29h and 29i), already contains all the others
+(#72, #71, #70, #69, #68, #67, #66, #65, #64, #63, #62, #61, #60, #59, #58, #57, #55), so I started from it. The dev routine builds
+**29j** next (Fri 12-04); its plan still matches the code (`selflabel.agree` passes raw OWLv2 boxes; `autobox.nms` exists), so no
+change there. Today I looked at Alex's third goal, **"any position, including partly hidden"** (he plans to film objects partly
+hidden), and found a gap no earlier entry covered: **nothing in training ever hides part of an object.** `train_transform` flips,
+turns, zooms, shifts, warps, colours and (29e) blurs, but every object stays fully visible, and `CompositePaste` deliberately
+rejects any paste that overlaps an existing box by more than 10%. Open Images photos are mostly clean, uncluttered shots, while keys
+on a real table are half under a wallet and shoes half under a chair. The standard, cheap fix is **object-aware random erasing**:
+cover a random patch *inside* a box, keep the label. It has a long track record (Random Erasing, VOC: Fast R-CNN 74.8 -> 76.2 mAP;
+GridMask on COCO Faster R-CNN about +0.9 AP at a normal schedule and more on long schedules, i.e. it helps most when a model would
+otherwise over-fit, which is our small-data case) and a 2025 study (BBoxCut) that masks parts of ground-truth boxes with
+**torchvision's Faster R-CNN**: 51.1 -> 53.9 mAP, beating plain whole-image Cutout (51.3) and region-aware random erasing (52.2).
+**One roadmap change:** new task **29n**, off by default, judged with the existing `detector compare`, plus a fixed "partly hidden"
+stress view in the report so the effect is measurable on test photos. New-model scan: still nothing new and permissive (RF-DETR
+Nano-Large stays the Apache-2.0 option; YOLO26 and the new YOLOE-26 come from Ultralytics, AGPL-3.0).
+
+### Recommendations
+
+**1. Hide part of an object in some training photos: object-aware random erasing (new task 29n; small effort, low risk, off by default).**
+- What: after all geometric steps (so boxes are final), with chance `hide_p` per photo, for each box with both sides >= 32 px and
+  chance 0.5, paint ONE rectangle inside the box covering 10-35% of the box area (aspect ratio 0.3-3.3, as in the Random Erasing
+  paper), filled with random-noise pixels (or, half the time, a random flat colour). Labels and boxes are unchanged (the object is
+  still there, just partly covered, like by another object). Never more than 40% of a box, and never on boxes under 32 px, so a small
+  far key is never wiped out while its label stays (the main way this augmentation can hurt).
+- Why here: goal 3 ("any position") and Alex's planned "partly hidden" videos; walk frames will be cluttered rooms, while the
+  training photos show whole objects. Keys are the object most often partly hidden (under things, in a hand), and copy-paste can't
+  teach this because it refuses overlaps (and box-only crops would paste background with them). It is a pixel-only change, the same
+  shape as 29e's `degrade`, so it reuses the same patterns (own rng, resume state, recipe entry only when on).
+- Expected gain: about 1-3 mAP points overall on a torchvision Faster R-CNN in the published studies, more on occluded objects; for
+  us mostly visible on Alex's own cluttered footage and the new "partly hidden" stress view. On clean test photos it may be +-0.
+- Effort: ~40 lines + tests. Risk: low (off by default, one paired A/B; the 32 px / 40% limits protect small keys). Cost: negligible
+  (a tensor slice per box). Licence: own code; `torchvision.transforms.v2.functional.erase` (BSD-3) or a plain tensor slice. Note:
+  do NOT use `v2.RandomErasing` in the box pipeline: in current torchvision it raises an error when given bounding boxes, and it
+  erases anywhere in the image, not inside boxes.
+- How to build it: see roadmap 29n.
+
+### Considered but not recommended
+- **Let pasted objects overlap existing ones (copy-paste occlusion):** Simple Copy-Paste does this with masks and shrinks the hidden
+  object's box; with box-only crops we would paste background rectangles and could not fix the covered box. Erasing gives the same
+  lesson without wrong boxes.
+- **GridMask / whole-image Cutout:** GridMask's biggest gain needs a 4x-long schedule; whole-image Cutout mostly erases background
+  (BBoxCut's table: +0.15 mAP only). The box-aware version is the one that targets our problem.
+- **Multi-scale input sizes (torchvision `min_size` tuple):** `RandomAffine(scale=(0.5, 1.5))` and 23j's zoom crops already vary
+  object size a lot; little extra to gain.
+- **YOLOE-26 (open-vocabulary, text and example prompts) as an OWLv2 alternative:** Ultralytics, AGPL-3.0; not for commercial use
+  without a paid licence.
+
+### For Alex to decide
+- Nothing new. Still open from earlier: hard photos in the gold set (11-26); 29h, 29i (now built in #73), 29j before your first real
+  walk; RF-DETR / DEIMv2 (10-16); Depth Anything V3 Small vs V2 Small (10-19); SAM 3 as a third labeller (11-07).
+- When you film the "partly hidden" videos, a mix helps: some with the object about a quarter hidden, some about half.
+
+### Sources
+- Repo: `claudeknows/detector.py` (`train_transform`, `degrade`, `stress_image`, `compare_checkpoints`), `claudeknows/composite.py`
+  (`MAX_OVERLAP = 0.1`), `claudeknows/retrain.py` (`recipe_of`), ROADMAP notes of 2026-10-10 ("partly hidden" videos).
+- Zhong et al., Random Erasing Data Augmentation (AAAI 2020; image-, object- and image+object-aware variants; VOC 74.8 -> 76.2):
+  https://arxiv.org/abs/1708.04896 ; https://ojs.aaai.org/index.php/AAAI/article/view/7000/6854
+- BBoxCut (2025; masks parts of ground-truth boxes; torchvision Faster R-CNN 51.14 -> 53.90, FCOS +3.26, DETR +1.9 on GWHD 2021):
+  https://arxiv.org/abs/2503.24032
+- Chen et al., GridMask Data Augmentation (Faster R-CNN R50-FPN COCO results by schedule): https://arxiv.org/abs/2001.04086
+- torchvision `v2.RandomErasing` docs and source (rejects bounding boxes):
+  https://docs.pytorch.org/vision/main/generated/torchvision.transforms.v2.RandomErasing.html ;
+  https://pytorch.org/vision/main/_modules/torchvision/transforms/v2/_augment.html
+- Occlusion in computer vision (Roboflow guide; erasing must not leave labels on fully hidden objects):
+  https://blog.roboflow.com/occlusion-computer-vision/
+- Few-shot copy-paste with box-only crops (background inside pasted boxes): https://arxiv.org/abs/2206.05730
+- RF-DETR licences: https://cdn.jsdelivr.net/gh/roboflow/rf-detr@develop/README.md ; YOLO26 (AGPL-3.0):
+  https://playground.roboflow.com/models/ultralytics/yolo26 ; YOLOE-26: https://arxiv.org/abs/2606.03748
+- (arxiv.org was not reachable from this session; paper numbers are from search summaries.)
+
 ## 2026-11-30
 
 **Summary.** Fifteen pull requests are open; the newest, #70 (research 11-28), already contains #69, #68, #67, #66, #65, #64, #63,
