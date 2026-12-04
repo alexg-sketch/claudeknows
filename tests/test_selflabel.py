@@ -294,3 +294,42 @@ def test_drift_counts_track_answer_once(tmp_path):
     assert len(rows) == 1 and rows[0]["track"]
     line = drift.review_no_line(rows)
     assert "1 of 1 answered 'no'" in line and "several frames: 1 of 1" in line
+
+
+# --- task 29j: OWLv2 duplicates are removed before the labellers are compared ---
+def test_agree_removes_owl_duplicates():
+    det = [{"label": "water_bottle", "score": 0.9, "box": BOTTLE}]
+    near_copy = (0.2, 0.22, 0.5, 0.8)  # IoU with BOTTLE ~0.93
+    owl = [("water_bottle", 0.6, near_copy), ("water_bottle", 0.8, BOTTLE)]
+    agreed, single = sl.agree(det, owl, cut, 0.3)
+    assert len(agreed) == 1 and single == []
+    assert abs(agreed[0]["score"] - 0.8) < 1e-9  # the higher-scored OWLv2 box was kept
+    assert agreed[0]["box"] == BOTTLE
+
+
+def test_agree_keeps_lower_scored_duplicate_out():
+    owl = [("keys", 0.5, (0.1, 0.1, 0.4, 0.4)), ("keys", 0.9, (0.1, 0.12, 0.4, 0.4))]
+    _, single = sl.agree([], owl, cut, 0.3)
+    assert [(s["score"], s["seen_by"]) for s in single] == [(0.9, "owlv2")]
+
+
+def test_agree_keeps_far_apart_and_different_labels():
+    a, b = (0.1, 0.1, 0.4, 0.4), (0.3, 0.3, 0.6, 0.6)  # IoU ~0.14
+    _, single = sl.agree([], [("shoes", 0.9, a), ("shoes", 0.8, b)], cut, 0.3)
+    assert len(single) == 2
+    _, single = sl.agree([], [("shoes", 0.9, a), ("keys", 0.8, a)], cut, 0.3)
+    assert sorted(s["label"] for s in single) == ["keys", "shoes"]
+
+
+def test_label_walk_asks_nothing_about_owl_duplicates(tmp_path):
+    d = make_walk(tmp_path, n=5)
+    bottle_d = {"label": "water_bottle", "score": 0.9, "box": BOTTLE}
+    owl = [[("water_bottle", 0.8, BOTTLE), ("water_bottle", 0.7, (0.2, 0.22, 0.5, 0.8))]] * 5
+    stats = sl.label_walk(d, scripted([[bottle_d]] * 5), scripted(owl), cut, 0.3,
+                          audit_per_walk=0, log=lambda *_: None)
+    assert stats["agreed"] == 5 and stats["single_asked"] == 0
+    assert sl.load_questions(d) == []
+    assert all(e["status"] == sl.TRAIN and len(e["boxes"]) == 1
+               for e in sl.load_labels(d).values())
+    ws = json.loads((d / sl.STATS_FILE).read_text())
+    assert "owlv2_only" in json.dumps(ws) and '"owlv2_only": 0' in json.dumps(ws)

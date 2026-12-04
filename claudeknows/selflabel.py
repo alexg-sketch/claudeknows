@@ -9,7 +9,8 @@ Rules, in order (RESEARCH.md 2026-10-21, 2026-11-05, 2026-11-06):
 1. Agreement: a detector box and an OWLv2 box with the same label, IoU >= 0.5,
    both above their own cut-off (detector: per-object cut-off from the
    checkpoint, task 23m; OWLv2: `autobox.THRESHOLD`). The label box is the mean
-   of the two.
+   of the two. OWLv2's duplicate boxes (same label, IoU >= 0.5) are removed
+   first with `autobox.nms`, as for the training photos (task 29j).
 2. Steadiness: an agreed box is kept only if a same-label agreed box with
    IoU > 0.3 is in at least 2 of the 4 nearest frames of the same walk. If it
    fails: a question for Alex if both scores are high (>= `STEADY_REVIEW`),
@@ -58,7 +59,7 @@ from pathlib import Path
 from PIL import Image
 
 from .autobox import THRESHOLD as OWL_THRESHOLD
-from .autobox import cutoff, iou
+from .autobox import cutoff, iou, nms
 from .detection_data import FOLDERS, TOGETHER, DetSample
 from .objects import OBJECT_NAMES
 
@@ -99,10 +100,13 @@ def agree(det_found, owl_found, det_cut, owl_cut=OWL_THRESHOLD, iou_thresh=AGREE
     detector's cut-off. Returns (agreed, single): agreed = [{"label", "box",
     "score" (the lower of the two)}], single = confident boxes only one labeller
     saw, [{"label", "box", "score", "seen_by"}]. Low-score boxes are ignored.
+    OWLv2 makes one box per image patch, so after its cut-off its same-label
+    duplicates are removed (`autobox.nms`, best score kept; task 29j). The
+    detector needs nothing: torchvision already removes its duplicates.
     """
     dets = [d for d in det_found if d["score"] >= det_cut(d["label"])]
-    owls = [{"label": l, "score": s, "box": tuple(b)} for l, s, b in owl_found
-            if s >= cutoff(owl_cut, l)]
+    owls = [{"label": l, "score": s, "box": tuple(b)} for l, s, b in
+            nms([(l, s, tuple(b)) for l, s, b in owl_found if s >= cutoff(owl_cut, l)])]
     pairs = sorted(((iou(d["box"], o["box"]), i, j) for i, d in enumerate(dets)
                     for j, o in enumerate(owls) if d["label"] == o["label"]), reverse=True)
     used_d, used_o, agreed = set(), set(), []

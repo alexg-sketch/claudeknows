@@ -1,5 +1,47 @@
 # Progress log
 
+## 2026-12-04
+**This includes everything from PRs #55, #57, #58, #59, #60, #61, #62, #63, #64, #65, #66, #67, #68, #69, #70, #71, #72,
+#73 and #74.** Merging this one is enough; the others will close automatically. (#74, the newest research PR, already
+contained all the others, so today's branch started from it.) `main` already contains everything the roadmap marked as
+done up to 29b and the gold-set notebook; the rest (29c-29i, the 11-19 resume fix, and today's 29j and 29k) comes in
+with this PR.
+
+**Done: task 29j, OWLv2's duplicate boxes are removed on walk frames too**
+- Why: OWLv2 often draws two or three overlapping boxes on the same object. For your own videos and the internet photos
+  these were already merged, but on walk frames they were not. A second box on a bottle that both "labellers" (your
+  model and OWLv2) already agreed on became an extra "only OWLv2 saw it" review question: it used up one of your 20
+  questions per walk, kept that frame out of training until answered, and made OWLv2 look less in agreement with your
+  model than it really is.
+- Now: before the two labellers are compared, OWLv2's overlapping boxes with the same name are merged (the best one is
+  kept), exactly as for the training photos. One place in the code, so the learning loop, the `selflabel` command and
+  the labeller check all get it. Two different objects far apart, or a different name on the same spot, are never merged.
+- You have no labelled walks yet, so nothing needs redoing.
+- Tests: 4 new (duplicates on an agreed box ask no question; the lower-scored duplicate is the one dropped; far-apart
+  boxes and different names stay; a fake 5-frame walk gives no extra question).
+
+**Done: task 29k, the gold-set notebook asks why a photo is "No"**
+- Why: the gold boxes all come from OWLv2, so a plain "No" hid whether OWLv2 drew a wrong box or missed an object
+  completely. "Missed keys" is the number that decides whether a lower OWLv2 keys cut-off is worth trying.
+- Now the No button is two buttons: **"No: a box is wrong"** and **"No: something has no box"** (if both, click the
+  second). Yes is unchanged. Each answer is saved to Drive with the reason, the object folder and the scene. The
+  notebook also saves, per folder, how many of your video frames OWLv2 found nothing in. When the gold set is frozen it
+  prints per object, e.g. "keys: OWLv2 got 6 of 10 photos fully right; 3 had an object with no box; 1 had a wrong box;
+  4 footage frames where it found nothing". The labeller check (29f) already reads this format.
+- Only Yes photos ever become gold, as before. Answers saved in the old yes/no format still load.
+- Also fixed on the way: freezing would have treated any new-format answer (even a No) as Yes; it now reads the answer
+  properly (tested).
+- Tests: 5 new (new and old formats load; counts per folder and reason; frames-found-nothing count; frozen gold holds
+  only Yes photos; the notebook has both No buttons). All 224 tests pass (1 skipped).
+
+**Next**
+- 29l (let the kept model settle at a low learning rate, off by default), then 29m and 29n.
+
+**For Alex to decide**
+- Nothing blocking.
+- Authorship check: every commit on main and on this branch is by Claude or Alex (GitHub web-merges by "GitHub"), so
+  running the notebooks is fine. If you have not made the gold set yet, the gold-set notebook now has the two No buttons.
+
 ## 2026-12-02
 **This includes everything from PRs #55, #57, #58, #59, #60, #61, #62, #63, #64, #65, #66, #67, #68, #69, #70, #71 and
 #72.** Merging this one is enough; the others will close automatically. (#72 already contained all the others, so today's
