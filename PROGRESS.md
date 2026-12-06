@@ -1,5 +1,306 @@
 # Progress log
 
+## 2026-12-04
+**This includes everything from PRs #55, #57, #58, #59, #60, #61, #62, #63, #64, #65, #66, #67, #68, #69, #70, #71, #72,
+#73 and #74.** Merging this one is enough; the others will close automatically. (#74, the newest research PR, already
+contained all the others, so today's branch started from it.) `main` already contains everything the roadmap marked as
+done up to 29b and the gold-set notebook; the rest (29c-29i, the 11-19 resume fix, and today's 29j and 29k) comes in
+with this PR.
+
+**Done: task 29j, OWLv2's duplicate boxes are removed on walk frames too**
+- Why: OWLv2 often draws two or three overlapping boxes on the same object. For your own videos and the internet photos
+  these were already merged, but on walk frames they were not. A second box on a bottle that both "labellers" (your
+  model and OWLv2) already agreed on became an extra "only OWLv2 saw it" review question: it used up one of your 20
+  questions per walk, kept that frame out of training until answered, and made OWLv2 look less in agreement with your
+  model than it really is.
+- Now: before the two labellers are compared, OWLv2's overlapping boxes with the same name are merged (the best one is
+  kept), exactly as for the training photos. One place in the code, so the learning loop, the `selflabel` command and
+  the labeller check all get it. Two different objects far apart, or a different name on the same spot, are never merged.
+- You have no labelled walks yet, so nothing needs redoing.
+- Tests: 4 new (duplicates on an agreed box ask no question; the lower-scored duplicate is the one dropped; far-apart
+  boxes and different names stay; a fake 5-frame walk gives no extra question).
+
+**Done: task 29k, the gold-set notebook asks why a photo is "No"**
+- Why: the gold boxes all come from OWLv2, so a plain "No" hid whether OWLv2 drew a wrong box or missed an object
+  completely. "Missed keys" is the number that decides whether a lower OWLv2 keys cut-off is worth trying.
+- Now the No button is two buttons: **"No: a box is wrong"** and **"No: something has no box"** (if both, click the
+  second). Yes is unchanged. Each answer is saved to Drive with the reason, the object folder and the scene. The
+  notebook also saves, per folder, how many of your video frames OWLv2 found nothing in. When the gold set is frozen it
+  prints per object, e.g. "keys: OWLv2 got 6 of 10 photos fully right; 3 had an object with no box; 1 had a wrong box;
+  4 footage frames where it found nothing". The labeller check (29f) already reads this format.
+- Only Yes photos ever become gold, as before. Answers saved in the old yes/no format still load.
+- Also fixed on the way: freezing would have treated any new-format answer (even a No) as Yes; it now reads the answer
+  properly (tested).
+- Tests: 5 new (new and old formats load; counts per folder and reason; frames-found-nothing count; frozen gold holds
+  only Yes photos; the notebook has both No buttons). All 224 tests pass (1 skipped).
+
+**Next**
+- 29l (let the kept model settle at a low learning rate, off by default), then 29m and 29n.
+
+**For Alex to decide**
+- Nothing blocking.
+- Authorship check: every commit on main and on this branch is by Claude or Alex (GitHub web-merges by "GitHub"), so
+  running the notebooks is fine. If you have not made the gold set yet, the gold-set notebook now has the two No buttons.
+
+## 2026-12-02
+**This includes everything from PRs #55, #57, #58, #59, #60, #61, #62, #63, #64, #65, #66, #67, #68, #69, #70, #71 and
+#72.** Merging this one is enough; the others will close automatically. (#72 already contained all the others, so today's
+branch started from it.) `main` already contains everything the roadmap marked as done up to 29b and the gold-set
+notebook; the rest (29c-29g, the 11-19 resume fix, and today's 29h and 29i) comes in with this PR.
+
+**Done: task 29h, a failing notebook step now stops "Run all"**
+- Why: in Colab, a line like `!python -m claudeknows ...` that fails only prints an error and the notebook carries on,
+  which is why your 11-18 crash only showed up much later, at the save step.
+- Now every notebook (spatial, learning loop, gold set, try-it, and the two older classifier notebooks) defines a small
+  helper `step(command, what)` in its first code cell. Every download, install, import, auto-box, training, report and
+  comparison line uses it. If one fails, the notebook stops right there with e.g. "Step 'train the detector' failed
+  (exit code 1), so the notebook stopped here. The lines just above say why. Fix or retry, then Runtime -> Run all
+  again." Training still resumes from Drive when you press Run all again.
+- Purely informational lines (`git log`, `ffmpeg -version`) stay as they were. Folder names are quoted safely.
+- Tests: no notebook has a bare `!python`, `!pip`, `!git clone` or `!git fetch` line left; the helper passes on success
+  and stops (naming the step) on failure.
+
+**Done: task 29i, walk frames at full detection size, fairer blur check, sharpest frame per half-second**
+- Why: walk-video frames were saved at 256 px (the old classifier size), while every other detection photo is 960 px.
+  Small or far keys were only a few pixels wide before OWLv2 and the detector even looked.
+- Now:
+  - Walk frames are saved at 960 px (never enlarged if the video is smaller). `python -m claudeknows.walks` has
+    `--max-side` and `--best-of`.
+  - The blur check always looks at a 256 px copy, so "blurry" means the same at any saved size (a big sharp frame
+    would otherwise look blurrier than a small one).
+  - For each kept frame, 3 neighbouring frames are read and only the sharpest is kept (a moving phone blurs many
+    frames). Same number of frames as before (~2 per second), just sharper ones. Also used for your own object videos.
+  - Walks imported before this change keep their frames (labels and your answers point to them). The loop summary
+    says "walk X: frames stored at 256 px (imported before 2026-11-22)" for each such walk.
+  - The saved training-photo snapshot in Drive (task 29d) will be rebuilt once on the next loop run, because the way
+    frames are made changed (photo pipeline version 2). Expect that run to take longer (photos re-downloaded and
+    auto-boxed once).
+  - ffmpeg frames are now read one at a time, so a long 4K walk no longer has to fit in Colab's memory.
+- Tests: 7 new (made-up videos, no real footage): big video -> 960 px frames, small video not enlarged; blur score
+  the same at any size; a video where only every 3rd frame is sharp keeps only sharp frames; `best_of=1` gives
+  byte-identical frames to the old code; old 256 px walks are named in the summary; the snapshot rebuilds.
+- Tests for both tasks: 10 new. All 233 tests pass.
+
+**Next**
+- 29j (remove OWLv2 duplicate boxes on walk frames, the last one before your first real walk), then 29k, 29l, 29m.
+
+**For Alex to decide**
+- Nothing blocking.
+- Authorship check: every commit on main and on this branch is by Claude or Alex (GitHub web-merges by "GitHub"), so
+  running the notebooks is fine.
+
+## 2026-11-30
+**This includes everything from PRs #55, #57, #58, #59, #60, #61, #62, #63, #64, #65, #66, #67, #68, #69, #70 and #71.**
+Merging this one is enough; the others will close automatically. (#71, the newest research PR, already contained all the
+others, so today's branch started from it.) `main` already contains everything the roadmap marked as done before #55; the
+rest (29c, 29d, 29e, 29f, the 11-19 resume fix, and now 29g) comes in with this PR.
+
+**Done: task 29g, OWLv2 "text + examples" mode** (with the 11-28 research refinement). **Off by default.**
+- Why: OWLv2 alone decides which key boxes exist (the internet photos have no key boxes), and today it is asked with one
+  sentence ("a bunch of keys"). It can also be shown example pictures. The examples are the boxes you said "yes" to in
+  the review questions (the only checked key boxes from your own rooms) plus internet boxes of bottles and shoes from the
+  training photos. Gold photos and test photos are never used as examples.
+- Three modes: `"text"` (sentence only, exactly as before; checked by a test against the old code), `"mix"` (half
+  sentence, half pictures) and `"examples"` (pictures only). Up to 20 examples per object; an object with fewer than 3
+  stays text-only and the log says so.
+- Picking the right spot in each example photo follows Google's own reference code: among the spots whose box matches
+  the example box well, take the one least like the average spot (the others are mostly background). Examples whose box
+  OWLv2 cannot match at all are skipped and counted.
+- Saved once in Drive (`claudeknows_models/owl_queries.pt`, with the example files, their fingerprints and the model
+  name) and reused. It is rebuilt (version + 1) only while an object has fewer than 20 examples and a new example
+  exists, e.g. after you answer "yes" to new key questions. The loop summary says e.g. "OWLv2 queries version 2, mode
+  mix (keys: 7 examples; ...)" so a change of labeller is never silent.
+- How to judge it (report only, never switches by itself):
+  - In the labeller check on your gold photos (29f), one row per mode with precision/recall at cut-offs 0.15-0.6, with
+    a note that "text" is favoured there (OWLv2 text mode drew the gold boxes).
+  - Optional notebook step (`RUN_OWL_COMPARE = True`): the same table on ~120 held-out Open Images *validation* photos
+    (never trained on). Small change from the plan: the validation set has only 2 photos labelled "water bottle", so any
+    "Bottle" box counts there. Checked here: the downloader fetches validation photos fine.
+  - If a mode finds clearly more boxes at similar precision it prints a suggestion; you decide.
+- Where: notebook `learning_loop.ipynb` settings `OWL_MODE = "text"` and `RUN_OWL_COMPARE = False`; command line
+  `python -m claudeknows.autobox run --owl-mode mix --queries .../owl_queries.pt`; `python -m claudeknows.owlquery
+  show|compare`. Code: `owlquery.py` (new), `autobox.load_owl/make_detect/modes_detect`, `loop.owl_queries`,
+  `colab_label_fn(owl_mode=...)`, `colab_labeller_fn(owl_mode=...)`, `drift.run_labeller_check(modes_fn=...)`.
+- Tests: 18 new, using a tiny randomly made OWLv2 (no download). All 223 tests pass.
+
+**Next**
+- 29h (failing notebook steps stop "Run all"), 29i, 29j (all three before your first real walk), then 29k, 29l, 29m.
+
+**For Alex to decide**
+- Nothing blocking. Keep `OWL_MODE = "text"` for now: "mix" can only help keys once you have answered some key
+  questions after a walk. After that, try one loop run with `OWL_MODE = "mix"` and `RUN_OWL_COMPARE = True` and look at
+  the OWLv2 table in the summary.
+- Authorship check: every commit on main and on this branch is by Claude or Alex (GitHub web-merges by "GitHub"), so
+  running the notebooks is fine.
+
+## 2026-11-27
+**This includes everything from PRs #55, #57, #58, #59, #60, #61, #62, #63, #64, #65, #66, #67 and #68.** Merging this
+one is enough; the others will close automatically. (#68, the newest research PR, already contained all the others, so
+today's branch started from it.) `main` already contains everything the roadmap marked as done before #55; the rest
+(29c, 29d, 29e, the 11-19 resume fix, and now 29f) comes in with this PR.
+
+**Done: task 29f, the "labeller check" on the gold set** (with the 11-25 and 11-26 research refinements)
+- Why: the learning loop trusts two "labellers" (the current model and OWLv2). Nobody had measured how good they are on
+  your own rooms, especially whether keys are being missed.
+- What it reports, per object, on your gold photos:
+  - **current model**: precision (how many of its boxes are right) and recall (how many gold boxes it finds), each with a
+    95% range;
+  - **"both agree"** (the rule that makes training labels), the same two numbers, measured photo by photo before the
+    steadiness check.
+  - Fewer than 10 gold boxes of an object: it says "too few gold boxes for <object>" instead of numbers.
+  - A caveat line: these are measured on photos OWLv2 already got fully right, so real recall in your rooms is probably
+    lower.
+- **OWLv2 is deliberately NOT scored against the gold boxes**: OWLv2 drew those boxes and you only kept photos it got
+  right, so it would always look perfect. Instead it shows **"OWLv2 on your footage"** from your Yes/No clicks in the
+  gold-set notebook: per folder, "N of M photos fully right" with a range, plus how many footage frames OWLv2 found
+  nothing in (when that information is on disk). If OWLv2 gets fewer than 70% of a folder right it writes a plain
+  **suggestion** for you (e.g. "a lower OWLv2 cut-off for keys may find more"). It never changes a setting by itself:
+  not the cut-offs, not the agreement rule, not the promotion gate.
+- Where you see it: in the learning-loop summary and `drift_report.txt` in Drive, every run once you have a gold set.
+  The two labellers only run again when the gold set or the current model changed (saved in Drive
+  `claudeknows_models/labeller_check.json`), so normal runs cost no extra time. If the check fails for any reason the
+  loop carries on and says "labeller check skipped: <reason>".
+- Code: `drift.labeller_check`, `match_gold`, `labeller_lines`, `owl_footage`, `owl_footage_lines`,
+  `run_labeller_check`; `loop.colab_labeller_fn`; `run_loop(labeller_fn=...)`; one line in `learning_loop.ipynb`. It
+  already reads the richer answer format planned in 29k (Yes / "a box is wrong" / "something has no box") as well as
+  today's true/false answers. No new library. 14 new tests; all 205 tests pass.
+
+**Next**
+- 29g (OWLv2 "text + examples" queries, off by default), then 29h, 29i, 29j (needed before your first real walk), 29k, 29l.
+
+**For Alex to decide**
+- Nothing blocking. Authorship check: every commit on main and on this branch is by Claude or Alex (GitHub web-merges by
+  "GitHub"), so running the notebooks is fine. The labeller check shows up automatically the next time you run the
+  learning-loop notebook with a gold set in Drive.
+
+## 2026-11-25
+**This includes everything from PRs #55, #57, #58, #59, #60, #61, #62, #63, #64 and #65.** Merging this one is enough;
+the others will close automatically. (#65, the newest research PR, already contained all the others, so today's branch
+started from it.) `main` already contains everything the roadmap marked as done before #55; the rest (29c, 29d and the
+11-19 resume fix) comes in with this PR.
+
+**Done: task 29e, "phone camera" effects for training** (with the 11-24 research refinements)
+- Why: walk videos from a phone are blurry when you move, compressed, and grainy in dim rooms. The training photos are
+  mostly sharp internet photos, so the model never practised on that kind of picture.
+- What it does: with a chosen chance per training photo (`--degrade-p`, e.g. 0.3) it applies ONE of these, picked at
+  random: motion blur (a streak 0.5-1.5% of the photo's short side, any direction; 40% of the time), slight focus blur
+  (20%), grain/noise (20%) or heavy JPEG compression (20%). The boxes do not move. Only training photos; never
+  validation, test or the gold set.
+- **It is OFF by default** (`--degrade-p 0`). Nothing changes in any notebook run unless it is turned on.
+- How we decide whether to keep it: the spatial notebook has a new optional step **6c**. It trains a second model with
+  the effects on and runs `detector compare`, which compares the two photo by photo (the same paired method as before) on
+  (1) validation photos, (2) your own footage in the test set and (3) a new "stress test": the test photos again with a
+  fixed motion blur. Its last line says plainly whether to turn it on: only if validation does not get worse AND your
+  footage or the stress test clearly improves. Every `detector report` now also prints the stress line.
+- Built to last: JPEG uses OpenCV (torchvision's JPEG tool is being removed), and all random choices come from the
+  transform's own saved random generator, so a training run that resumes after a Colab disconnect continues exactly.
+  Older resume files still work.
+- If it is ever turned on in the learning loop, it becomes part of the training "recipe", so the noise floor is measured
+  again automatically. While it is off, the saved noise floor stays valid.
+- Code: `detector.motion_blur`, `jpeg_roundtrip`, `degrade`, `stress_image`, `format_stress`, `compare_checkpoints`,
+  `degrade_decision`; `train_transform(degrade_p=...)`, `train_detector(degrade_p=...)`, `--degrade-p`, new
+  `detector compare` command; `retrain.recipe_of`. No new library. 20 new tests; all 191 tests pass.
+
+**Review note (2026-11-25):** in `spatial_colab.ipynb` the optional experiments 6b and 6c now run only when
+`RUN_EXPERIMENTS = True` (step 5, default `False`). Each is a whole extra training (about 45-60 minutes), and step 8
+saves the model to Drive only after them, so with both on by default "Run all" took about three times as long and
+a disconnect during an experiment lost the main model. Keep new experiments behind this switch.
+
+**Next:** 29f (how good the two labellers are, measured on the gold set; report only), then 29g, 29h, 29i, 29j.
+
+**Authorship check:** all commits on `main` and on this branch are by Claude or Alex (GitHub web merges as committer).
+
+**For Alex to decide:**
+- Optional: next time you run the spatial notebook, step 6c tries the phone-camera effects (it adds one extra
+  training, so roughly doubles the time of that run). Tell me if you'd rather skip it for now.
+- Still open from 11-23: should 29h (failed notebook steps stop "Run all") and 29i (sharper walk frames) jump ahead of
+  29f/29g? Research recommends them before your first real walk. If you say nothing, I keep roadmap order.
+
+## 2026-11-23
+**This includes everything from PRs #55, #57, #58, #59, #60, #61 and #62.** Merging this one is enough; the others will
+close automatically. (#62, the newest research PR, already contained all the others, so today's branch started from it.)
+`main` already contains everything the roadmap marked as done before today.
+
+**Done: task 29d — the original training photos are saved once in Drive and reused** (with the 11-23 research refinement)
+- Before: every time the learning loop retrained, Colab rebuilt the ~1,000 original training photos from scratch: streamed
+  ~5 GB of Open Images files, downloaded the photos again (a timeout quietly swapped in a different photo) and ran OWLv2
+  twice. Slow, and each retrain learned from a slightly different "original" set.
+- Now: the first retrain builds them as before and then saves them in Drive `claudeknows_models/training_set/` as ONE file
+  (`training_set.tar`, roughly 0.2-0.4 GB) plus `manifest.json` (every file with a checksum, counts per object and source,
+  date, code version, and the settings used). Later retrains copy that one file to Colab's disk, check every checksum and
+  skip downloading and OWLv2 completely.
+- It is rebuilt automatically, with the reason in the loop summary, when:
+  - your own photos/videos in `claudeknows_photos/` change (new, removed or changed files; `walks/` does not count),
+    e.g. "training photos rebuilt: your own photos/videos changed (1 new, e.g. keys/b.MOV)";
+  - any setting for how photos, frames or boxes are made changes (number of photos, frames per second, photo size, blur
+    limit, OWLv2 model and thresholds, or `PHOTO_PIPELINE_VERSION`, a number the code bumps when it changes how photos
+    are made). An older manifest missing one of these settings counts as changed, so it rebuilds once;
+  - a saved file is missing or damaged.
+  When reused, the summary says "training photos: snapshot <id> (N photos) reused".
+- Safety: the snapshot is written under a temporary name and renamed at the end, so a Colab disconnect never leaves half
+  a snapshot. A damaged snapshot never replaces the photos on disk; it just triggers a rebuild.
+- Fair comparisons: the snapshot id is now part of the training "recipe", so a new snapshot automatically re-measures the
+  noise floor. Each new model version records which snapshot it was trained on (`training_set`). The first loop retrain
+  says "the current model was trained on a different set of original photos, so this comparison is not yet like-for-like"
+  (true for the model from the spatial notebook).
+- Code: `loop.prepare_training_photos` (now with `snapshot_dir`), new `photo_settings`, `footage_list`, `write_snapshot`,
+  `restore_snapshot`, `PHOTO_PIPELINE_VERSION`; `retrain.recipe_of / retrain / measure_noise_floor / save_version` take the
+  snapshot id. Standard library only. Nothing goes into git. 7 new tests; all 173 tests pass.
+
+**Next:** 29e ("phone camera" blur/noise augmentation), then 29f, 29g, 29h, 29i. Research suggested doing 29h (failed
+notebook steps stop "Run all") and 29i (sharper walk frames at full size) before your first real walk; when 29i is done it
+will bump `PHOTO_PIPELINE_VERSION` so the snapshot rebuilds once with the better frames.
+
+**Authorship check:** all commits on `main` and on this branch are by Claude or Alex (GitHub web merges as committer).
+
+**For Alex to decide:**
+- Should 29h and 29i jump ahead of 29e-29g? Research (11-21, 11-22) recommends them before your first real walk; the
+  roadmap order puts them last. If you say nothing, I keep roadmap order.
+- Nothing changes in how you run the learning-loop notebook. The first retrain after this will take as long as before
+  (it builds and saves the snapshot); later ones start sooner. It uses about 0.2-0.4 GB of your Drive.
+
+## 2026-11-20
+**This includes everything from PRs #55, #57 and #58.** Merging this one is enough; the others will close automatically.
+Everything the roadmap marks as done is already on `main` (checked).
+
+**Done** (roadmap task 29c, from research 2026-11-16): **one question per object, not one per photo.**
+- Before: if only one of the two labellers (say OWLv2) saw a key on the table, and the key was in 6 photos of the walk in
+  a row, you got 6 separate "Is this keys?" questions. They used up 6 of your 20 places per walk.
+- Now: questions about the same object in neighbouring photos are joined into one. Rule: same object, photos at most 2
+  apart in the walk, boxes overlapping (more than 30%), at most 8 photos per question (about 4 seconds of walking) so it
+  cannot slide onto a different object. You see one photo (the one where the labeller was surest) with its box, exactly
+  as before. "Yes" adds the box to every photo in the group (each photo gets its own box); "no" clears them all.
+- The limit of 20 now counts these grouped questions, so the same 20 answers can unlock several times more photos.
+  Each walk's log says how much it helped: "N per-frame questions grouped into M questions".
+- Spot checks of agreed labels (task 29) are never grouped.
+- Risk and guard: one wrong "yes" on a group adds up to 8 wrong boxes. Those boxes are marked `alex-track`, and the
+  drift report now shows the "no" rate of grouped questions on its own line, so we can see if they behave differently.
+- Code: `selflabel.link_tracks` (new), `label_walk`, `apply_answers`; `drift.answered` counts a grouped answer once.
+  8 new tests; 3 older tests now use a moving object so they still test one-question-per-photo cases. All 166 tests pass.
+- Older `review.json` files (from walks labelled before today) still work: a question without a group is treated as one
+  photo.
+
+**Next:** task 29d (keep the original training photos frozen in Drive and reuse them, so retrains are faster and
+fairer), then 29e, 29f, 29g.
+
+**Authorship check:** all commits on `main` and on this branch are by Claude or Alex (GitHub web merges as committer).
+
+**For Alex to decide:** nothing new. When you next run the learning-loop notebook, nothing changes for you except that
+there may be fewer questions. Still open from earlier research: fresh gold photos when the wear warning appears,
+RF-DETR / DEIMv2, Depth Anything V3 Small, SAM 3 as a third labeller.
+
+## 2026-11-19
+**Fix: a broken progress file no longer stops training, and a crash at the end no longer loses a run**
+- Alex's run on 11-18 stopped at the save step with "No such file: detector.pt". The real cause was earlier: training
+  crashed in its first seconds because `resume_detector.pt` in Drive was empty (left from an earlier cut-off run), and a
+  failed `!python` line does not stop Run all, so only the save step showed an error.
+- `train_detector` now moves an unreadable resume file aside to `resume_detector.pt.broken` and starts fresh.
+- The `train` command deletes the resume file only after `detector.pt` is saved (`keep_resume=True`), so a crash in the
+  cut-off step after training can be resumed instantly instead of retraining 60-90 minutes.
+- `spatial_colab.ipynb`: step 5 stops with a plain message if no model was made (and says whether Run all will continue
+  from saved progress); an older `detector.pt` is moved to `detector_previous.pt` first so it can't be mistaken for a new
+  one; step 8 runs from the repo folder and explains a missing model instead of a FileNotFoundError.
+
 ## 2026-11-18
 **This includes everything from PRs #42, #43, #45, #46, #47, #48, #49, #50, #51, #52 and #53.** Merging this one is enough;
 the others will close automatically. It also contains everything already on `main`. Note: tasks 26, 27 and 28 are marked
