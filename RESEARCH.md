@@ -3,6 +3,86 @@
 Daily notes from the research advisor. The dev routine reads the roadmap tasks tagged
 `[research YYYY-MM-DD]`; this file holds the reasoning and sources behind them.
 
+## 2026-12-06
+
+**Summary.** Nineteen pull requests are open; the newest, #75 (dev 12-04, tasks 29j and 29k), already contains all the others
+(#74, #73, #72, #71, #70, #69, #68, #67, #66, #65, #64, #63, #62, #61, #60, #59, #58, #57, #55), so I started from it. The dev
+routine builds **29l** next (Mon 12-07), then 29m and 29n; their plans still match the code, so no change there. Today I looked
+at **how the notebook decides whether an optional training change helped**, because the queue is now full of them: 6b (pasted
+objects), 6c (phone-camera effects, 29e), and soon 29l (cool-down), 29m (practise keys more) and 29n (partly hidden). Each one is
+a whole extra training of 45-60 minutes, and today `detector compare` says "helped" when the paired range over *test photos*
+excludes 0. That range ignores two things: (1) **seed noise**, i.e. two trainings of the *same* recipe with different random
+draws already differ (Google's Deep Learning Tuning Playbook: trial variance alone "can produce statistically significant
+differences"; a 2026 small-dataset detection study measured a 12-43% coefficient of variation across 3 seeds and treats deltas
+under ~1 mAP as ties), and (2) **several experiments judged at once**: with five experiments at 95% each, there is roughly a 1 in 8
+chance at least one "helped" is luck. The learning loop's gate already handles (1) with its noise floor (task 27/28), but that
+floor is measured on the gold set, which experiments must not use. Also, with five experiments on, one "Run all" would need about
+5 hours of free-Colab GPU in a single session (free sessions can be cut well before the 12-hour maximum), and 6b/6c have no
+resume file, so a disconnect throws away a whole experiment. **One roadmap change:** new task **29o** (fair, affordable
+experiments), placed after 29n. New-model scan: nothing new and permissive this week (RF-DETR N/S/M/L stays Apache-2.0; rfdetr 1.12
+moved its tiny Atto/Femto/Pico sizes to a new backbone, still under Roboflow's PML licence, so not for us; YOLO26 is AGPL-3.0).
+
+### Recommendations
+
+**1. Fair, affordable experiments: one per session, resumable, judged against seed noise and corrected for several looks (new task 29o; small effort, low risk).**
+- What: (a) each optional experiment in `spatial_colab.ipynb` trains with its own resume file and saves its model and verdict to
+  Drive `claudeknows_models/experiments/`; "Run all" runs at most `MAX_EXPERIMENTS_PER_RUN = 1` unfinished experiment and
+  prints the saved verdicts of finished ones, so the experiments spread over several days instead of one 5-hour session.
+  (b) A one-off **"seed twin"** experiment, run first: the normal recipe trained with `--seed 1` (new CLI flag; the
+  validation split must not move) and compared with the normal model. Its difference on each row (validation, your footage,
+  stress views) is the "no-change" difference; later experiments only count as "helped" if their gain is also bigger than it.
+  (c) `compare` widens its range by the number of experiments judged (Bonferroni: 95% -> 99% for five), so trying more ideas
+  does not by itself produce more false "helped" verdicts.
+- Why here: our test sets are small (a few hundred photos, a handful of Alex's videos), so a single training pair is noisy; the
+  five queued experiments are each "off by default, turn on if compare says helped", so a false "helped" turns on an option for
+  good (and also enters the loop's recipe). Free Colab GPU time is the scarcest resource, and resume (23n) already exists, it is
+  just not used by the experiment steps.
+- Expected gain: no mAP by itself; it protects every later decision (fewer wrong "turn it on" calls, which would otherwise cost
+  points silently) and stops losing an hour of GPU per disconnect. One seed twin costs one extra training, once per data snapshot.
+- Effort: ~60 lines + notebook cells + tests. Risk: low (with k = 1 and no seed-twin file, `compare` prints exactly today's lines
+  plus one note). Licence: own code only.
+- Honest limit: one seed pair is a rough noise estimate (the 11-14 entry showed a 5-seed estimate is much steadier). It is a
+  floor, not a full test; the loop gate keeps its 5-seed gold floor. If Alex later has spare GPU time, more seed twins can be added
+  to the same file (keep the largest difference).
+- How to build it: see roadmap 29o.
+
+### Considered but not recommended
+- **Short "screening" runs (e.g. 5 epochs) for experiments:** the Tuning Playbook allows short runs for exploration, but our
+  changes (cool-down, erasing, repeat sampling) act late in training or need the full schedule to show; a short run would judge
+  the wrong thing.
+- **Train all options on together, then drop one at a time:** fewer runs only if the bundle helps, and options interact (e.g.
+  erasing + phone effects both corrupt pixels); one at a time against a fixed baseline is clearer for a small project.
+- **Layer-wise learning rates / freezing more of the backbone:** the evidence for small detection data is mixed (a Tartu thesis
+  finds fine-tuning more layers still helps, with a smaller edge on less data; RarePlanes saw no gain from freezing); the 11-27
+  entry already rejected progressive unfreezing. Not worth an experiment slot.
+- **Depth Anything 3 metric:** the only metric DA3 checkpoint is Large (0.35B, Apache-2.0, needs the focal length); DA3-Small is
+  relative/multi-view only. Too big for a quick per-photo step next to V2 Small; nothing new to decide.
+- **torchvision 0.25 / 0.26 (torch 2.10 / 2.11):** both described as small releases; nothing found that touches the Faster R-CNN
+  or v2-transform code we use. The existing tests are the right guard when Colab upgrades.
+
+### For Alex to decide
+- Nothing new. When the experiments start, the notebook will tell you which one it ran that day and keep the results in Drive; you
+  only need to switch on the ones it says "turn on".
+- Still open from earlier: hard photos in the gold set (11-26); RF-DETR / DEIMv2 (10-16); Depth Anything V3 Small vs V2 Small
+  (10-19); SAM 3 as a third labeller (11-07).
+
+### Sources
+- Repo: `claudeknows/detector.py` (`compare_checkpoints`, `compare_runs`, `paired_differences` 95% range, `verdict`,
+  `degrade_decision`, `main`: no `--seed` flag), `notebooks/spatial_colab.ipynb` (steps 5, 6b, 6c: "about 45-60 minutes EACH",
+  no `--resume` on 6b/6c), `claudeknows/retrain.py` (gold-set noise floor, 5 seeds).
+- Google Research, Deep Learning Tuning Playbook (trial variance; run the best trial N times; incremental changes against a
+  baseline): https://github.com/google-research/tuning_playbook
+- Seed variance in small-dataset detection fine-tuning (3 seeds, 12-43% CV, deltas < ~1 mAP read as ties):
+  https://arxiv.org/pdf/2609.11310 ; Roboflow100-VL (10 seeds per dataset, high per-dataset variance): https://arxiv.org/pdf/2505.20612
+- Bouthillier et al., Accounting for Variance in Machine Learning Benchmarks (MLSys 2021): https://arxiv.org/abs/2103.03098
+- Bonferroni correction: https://en.wikipedia.org/wiki/Bonferroni_correction
+- Colab FAQ (free sessions up to 12 h, limits vary, not guaranteed): https://research.google.com/colaboratory/faq.html
+- Fine-tuning depth vs dataset size (Tartu thesis): https://dspace.ut.ee/items/0ee00175-ba34-4ae5-8944-b4cee9c8b680 ;
+  RarePlanes (freezing did not help): https://arxiv.org/pdf/2006.02963
+- RF-DETR licences and 1.12 notes: https://github.com/roboflow/rf-detr ; https://blog.roboflow.com/best-object-detection-models/
+- Depth Anything 3 Small model card (Apache-2.0, relative/multi-view): https://huggingface.co/depth-anything/da3-small
+- torchvision 0.26 release (small release, torch 2.11): https://newreleases.io/project/pypi/torchvision/release/0.26.0
+
 ## 2026-12-03
 
 **Summary.** Eighteen pull requests are open; the newest, #73 (dev 12-02, tasks 29h and 29i), already contains all the others
