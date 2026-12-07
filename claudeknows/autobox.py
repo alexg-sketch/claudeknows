@@ -64,30 +64,74 @@ def post_process(processor, outputs, threshold, target_sizes):
     return fn(outputs, threshold=threshold, target_sizes=target_sizes)
 
 
-def owl_detector(model_name=OWL_MODEL, device=None):
-    """Load OWLv2 (Colab only). Returns detect(image, labels) -> [(label, score, (x0,y0,x1,y1) fractions)]."""
+def load_owl(model_name=OWL_MODEL, device=None):
+    """OWLv2 model + processor (Colab only; Hugging Face is blocked in the Claude sandbox)."""
     import torch
     from transformers import Owlv2ForObjectDetection, Owlv2Processor
     device = device or ("cuda" if torch.cuda.is_available() else "cpu")
     processor = Owlv2Processor.from_pretrained(model_name)
     model = Owlv2ForObjectDetection.from_pretrained(model_name).to(device).eval()
+    return model, processor, device
+
+
+def _boxes_out(processor, out, labels, threshold, w, h, device, Q=None, model=None):
+    """[(label, score, box fractions)] from one forward pass. Q (query vectors, task 29g)
+    replaces the logits by `model.class_predictor` against Q; the same post-processing runs."""
+    import torch
+    from types import SimpleNamespace
+    side = max(w, h)  # OWLv2 pads to a square: boxes are relative to that square
+    if Q is not None:
+        from .owlquery import query_logits
+        out = SimpleNamespace(logits=query_logits(model, out, Q.to(device)), pred_boxes=out.pred_boxes)
+    res = post_process(processor, out, threshold, torch.tensor([[side, side]], device=device))[0]
+    found = []
+    for score, idx, box in zip(res["scores"], res["labels"], res["boxes"]):
+        x0, y0, x1, y1 = (float(v) for v in box)
+        found.append((labels[int(idx)], float(score),
+                      (max(0, x0 / w), max(0, y0 / h), min(1, x1 / w), min(1, y1 / h))))
+    return found
+
+
+def make_detect(model, processor, device="cpu", queries=None, mode="text"):
+    """detect(image, labels) -> [(label, score, (x0,y0,x1,y1) fractions)].
+
+    `queries` (a saved `owlquery` dict) with mode "mix"/"examples" asks OWLv2 with text +
+    example vectors (task 29g); mode "text" (default) is exactly the sentence-only path."""
+    from .owlquery import MODES, owl_forward, query_matrix
+    a = MODES[mode]
 
     def detect(image, labels, threshold=0.1):
         w, h = image.size
-        side = max(w, h)  # OWLv2 pads to a square: boxes are relative to that square
-        texts = [[PROMPTS[l] for l in labels]]
-        inputs = processor(text=texts, images=image, return_tensors="pt").to(device)
-        with torch.no_grad():
-            out = model(**inputs)
-        res = post_process(processor, out, threshold, torch.tensor([[side, side]], device=device))[0]
-        found = []
-        for score, idx, box in zip(res["scores"], res["labels"], res["boxes"]):
-            x0, y0, x1, y1 = (float(v) for v in box)
-            found.append((labels[int(idx)], float(score),
-                          (max(0, x0 / w), max(0, y0 / h), min(1, x1 / w), min(1, y1 / h))))
-        return found
+        out = owl_forward(model, processor, device, image, labels)
+        Q = query_matrix(out.text_embeds[0], labels, queries, a)
+        return _boxes_out(processor, out, labels, threshold, w, h, device, Q, model)
 
+    detect.mode = mode
     return detect
+
+
+def owl_detector(model_name=OWL_MODEL, device=None, queries=None, mode="text"):
+    """Load OWLv2 (Colab only). Returns detect(image, labels) -> [(label, score, (x0,y0,x1,y1) fractions)]."""
+    return make_detect(*load_owl(model_name, device), queries=queries, mode=mode)
+
+
+def modes_detect(model, processor, device, queries, labels=OBJECT_NAMES, threshold=0.1):
+    """detect_modes(image) -> {mode: found} for every mode, from ONE forward pass (task 29g report)."""
+    from .owlquery import MODES, owl_forward, query_matrix
+    labels = list(labels)
+
+    def detect_modes(image):
+        w, h = image.size
+        out = owl_forward(model, processor, device, image, labels)
+        return {m: _boxes_out(processor, out, labels, threshold, w, h, device,
+                              query_matrix(out.text_embeds[0], labels, queries, a), model)
+                for m, a in MODES.items()}
+
+    return detect_modes
+
+
+def owl_modes_detector(queries, model_name=OWL_MODEL, device=None):
+    return modes_detect(*load_owl(model_name, device), queries)
 
 
 def autobox_folder(folder, detect, expect=None, threshold=THRESHOLD, log=print):
@@ -222,15 +266,31 @@ def main(argv=None):
     f.add_argument("root", nargs="?", default="data/detection")
     f.add_argument("--threshold", type=float, default=None,
                    help="one cut-off for all objects (default: FILL_THRESHOLD per object)")
+    for q in (r, f):
+        q.add_argument("--owl-mode", choices=("text", "mix", "examples"), default="text",
+                       help="text = sentences only (default); mix / examples also use example "
+                            "pictures from the queries file (task 29g)")
+        q.add_argument("--queries", default=None,
+                       help="owl_queries.pt saved by the learning loop (needed unless --owl-mode text)")
     s = sub.add_parser("sheet", help="contact sheet of one folder's auto-boxes")
     s.add_argument("folder")
     s.add_argument("--out", default="contact_sheet.jpg")
     s.add_argument("--n", type=int, default=24)
     a = p.parse_args(argv)
+    if a.cmd in ("run", "fill"):
+        queries = None
+        if a.owl_mode != "text":
+            from .owlquery import load_queries, summary_line
+            queries = load_queries(a.queries) if a.queries else None
+            if queries is None:
+                raise SystemExit(f"--owl-mode {a.owl_mode} needs --queries with an existing owl_queries.pt "
+                                 "(the learning loop saves it in claudeknows_models/)")
+            print(summary_line(queries, a.owl_mode))
+        owl = owl_detector(queries=queries, mode=a.owl_mode)
     if a.cmd == "run":
-        autobox_all(a.root, owl_detector(), a.threshold if a.threshold is not None else THRESHOLD)
+        autobox_all(a.root, owl, a.threshold if a.threshold is not None else THRESHOLD)
     elif a.cmd == "fill":
-        fill_all(a.root, owl_detector(), a.threshold if a.threshold is not None else FILL_THRESHOLD)
+        fill_all(a.root, owl, a.threshold if a.threshold is not None else FILL_THRESHOLD)
     else:
         contact_sheet(a.folder, a.out, a.n)
         print(f"saved {a.out}")
