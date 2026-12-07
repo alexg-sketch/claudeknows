@@ -1,5 +1,44 @@
 # Progress log
 
+## 2026-12-07
+**This includes everything from PRs #55, #57, #58, #59, #60, #61, #62, #63, #64, #65, #66, #67, #68, #69, #70, #71, #72,
+#73, #74, #75, #76 and #77.** Merging this one is enough; the others will close automatically. (#77, today's research PR,
+already contained all the others, so today's branch started from it.) `main` already contains everything the roadmap
+marked as done up to 29b and the gold-set notebook; the rest (29c-29k, the 11-19 resume fix, and today's 29l) comes in
+with this PR.
+
+**Done: task 29l, an optional "cool-down" that lets the kept model settle (off by default)**
+- Why: training keeps the epoch that scored best on the validation photos. Often that epoch is in the middle of
+  training, while the model is still taking big learning steps (e.g. best at epoch 5 of 15 = 80% of the starting step
+  size), so the model we keep never gets the final "small steps" phase that usually adds the last points of accuracy.
+- Now: `python -m claudeknows.detector train ... --cooldown-epochs 2` does this after normal training: if the best
+  epoch was still above 10% of the starting step size, it reloads that epoch's weights and trains 2 more epochs with the
+  step size shrinking in a straight line to zero. After each of those epochs it checks validation, and keeps the
+  "settled" weights only if validation is at least as good; otherwise the best epoch is kept exactly as today. If the
+  best epoch was already near the end (small steps), it skips it and costs no time. It prints one line, e.g. "best
+  epoch 8 was at 50% of the starting rate; cooled down 2 epochs: validation mAP 61.0% -> 62.3% (kept)", and saves the
+  result in the model file.
+- Safe with disconnects: the resume file in Drive also saves progress during the cool-down, so "Run all" again
+  continues where it stopped. Old resume files still load.
+- Learning loop: `retrain --cooldown-epochs 2` and `colab_retrain_fn(cooldown_epochs=2)` can use it. It counts as a new
+  recipe only when it is on, so your saved noise floor stays valid while it is off.
+- Spatial notebook: new optional step **6d** (only with `RUN_EXPERIMENTS = True`) trains a second model with the
+  cool-down and compares it with step 5's model photo by photo. Its last line says whether to turn it on: only if
+  validation does not drop AND your footage or the whole test set clearly improves.
+- Tests: 9 new (off = exactly today's training; an early best epoch triggers a cool-down whose step size falls in a
+  straight line to 0; a best last epoch skips it; no validation skips it; a worse cool-down keeps the best epoch's
+  weights; a disconnect in the middle of the cool-down gives the same final model; old resume files load; recipe and
+  decision rules). All 233 tests pass (1 skipped).
+
+**Next**
+- 29m (let the detector practise keys more, off by default), then 29n, 29o and 29p.
+
+**For Alex to decide**
+- Nothing blocking. Step 6d is a third optional experiment, so `RUN_EXPERIMENTS = True` now means about 2.5-3 extra hours of
+  training; 29o (one experiment per Colab session) will fix that. Until then you can leave it off.
+- Authorship check: every commit on main and on this branch is by Claude or Alex (GitHub web-merges by "GitHub"), so
+  running the notebooks is fine.
+
 ## 2026-12-04
 **This includes everything from PRs #55, #57, #58, #59, #60, #61, #62, #63, #64, #65, #66, #67, #68, #69, #70, #71, #72,
 #73 and #74.** Merging this one is enough; the others will close automatically. (#74, the newest research PR, already

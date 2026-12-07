@@ -280,7 +280,8 @@ def train_detector(train_samples, epochs=10, batch_size=4, lr=None, pretrained=T
                    patience=4, warmup=200, grad_clip=10.0, stats=None, composite=0.0,
                    rot_degrees=8, rot90_p=0.15, negatives=None, neg_frac=0.15,
                    zoom_crop_p=0.0, ema_decay=0.0, resume_path=None, workers=0,
-                   gold=None, init_state=None, keep_resume=False, degrade_p=0.0):
+                   gold=None, init_state=None, keep_resume=False, degrade_p=0.0,
+                   cooldown_epochs=0):
     """Train on samples from `scan_detection`. Returns (model, history of train loss).
 
     Recipe (RESEARCH.md): SGD with lr 0.005 x batch/8 unless `lr` is given, linear
@@ -308,6 +309,10 @@ def train_detector(train_samples, epochs=10, batch_size=4, lr=None, pretrained=T
     (task 29e; 0 = off). Training photos only, never validation, test or gold.
     `init_state`: start from these weights (a state dict, e.g. the current model's) instead of
     the freshly built model; None = fresh start (COCO weights when `pretrained`).
+    `cooldown_epochs` (task 29l; 0 = off): when the best epoch ended at more than 10% of the
+    starting rate, reload its weights and train this many more epochs with the rate falling in a
+    straight line from that epoch's rate to 0; the cooled weights are kept only if validation mAP
+    is at least as good. Needs `val_samples`. Result in `stats["cooldown"]`.
     """
     if gold:
         from .gold import assert_no_gold
@@ -357,6 +362,11 @@ def train_detector(train_samples, epochs=10, batch_size=4, lr=None, pretrained=T
         settings["degrade_p"] = degrade_p
     if init_state is not None:  # only added when used, so older resume files still match
         settings["init"] = "given"
+    if cooldown_epochs:  # task 29l; only added when used, so older resume files still match
+        settings["cooldown_epochs"] = cooldown_epochs
+    best_step = 0  # optimiser steps done at the end of the best epoch (its learning rate)
+    phase, cool_done, cool = "main", 0, None
+    cool_sched_state = None
     start = 0
     ck = None
     if resume_path and os.path.exists(resume_path):
@@ -380,16 +390,35 @@ def train_detector(train_samples, epochs=10, batch_size=4, lr=None, pretrained=T
             start, step = ck["epoch"], ck["step"]
             history, val_history = ck["history"], ck["val_history"]
             best, best_epoch, best_state = ck["best"], ck["best_epoch"], ck["best_state"]
+            best_step = ck.get("best_step", best_epoch * per_epoch)  # older files: estimate
             rng.setstate(ck["rng"])
             transform.set_state(ck["transform_rng"])
             torch.set_rng_state(ck["torch_rng"].cpu())
-            log(f"resuming from {resume_path}: {start} of {epochs} epochs already done")
-    stopped = False
-    for epoch in range(start, epochs):
+            phase = ck.get("phase", "main")
+            if phase == "cooldown":
+                cool_done, cool, cool_sched_state = ck["cool_epoch"], ck["cool"], ck["cool_sched"]
+                log(f"resuming from {resume_path}: training done, {cool_done} of "
+                    f"{cooldown_epochs} cool-down epochs already done")
+            else:
+                log(f"resuming from {resume_path}: {start} of {epochs} epochs already done")
+
+    def save_resume(epoch):
+        tmp = resume_path + ".tmp"
+        torch.save(dict(settings=settings, model=model.state_dict(), opt=opt.state_dict(),
+                        sched=sched.state_dict(), scaler=scaler.state_dict(),
+                        ema=ema.state_dict() if ema is not None else None,
+                        epoch=epoch, step=step, history=history, val_history=val_history,
+                        best=best, best_epoch=best_epoch, best_state=best_state, best_step=best_step,
+                        rng=rng.getstate(), transform_rng=transform.get_state(),
+                        torch_rng=torch.get_rng_state(), phase=phase, cool_epoch=cool_done,
+                        cool=cool, cool_sched=cool_sched.state_dict() if phase == "cooldown" else None),
+                   tmp)
+        os.replace(tmp, resume_path)
+
+    def run_epoch(loader, scheduler):
+        nonlocal step
         model.train()
         loss_sum, n = 0.0, 0
-        if epoch:
-            loader = epoch_loader()
         for i, (images, targets) in enumerate(loader):
             if max_batches is not None and i >= max_batches:
                 break
@@ -403,7 +432,7 @@ def train_detector(train_samples, epochs=10, batch_size=4, lr=None, pretrained=T
             torch.nn.utils.clip_grad_norm_(params, grad_clip)
             scaler.step(opt)
             scaler.update()
-            sched.step()
+            scheduler.step()
             step += 1
             if ema is not None:
                 if step <= warmup:  # copy the raw weights until warm-up ends, then average
@@ -412,17 +441,29 @@ def train_detector(train_samples, epochs=10, batch_size=4, lr=None, pretrained=T
                     ema.update_parameters(model)
             loss_sum += float(loss.detach())
             n += 1
-        history.append(loss_sum / max(n, 1))
+        return loss_sum / max(n, 1)
+
+    def kept_weights():
+        return {k: t.detach().clone()
+                for k, t in (ema.module if ema is not None else model).state_dict().items()}
+
+    def validate():
+        v = mean_ap(ema.module if ema is not None else model, val_samples)
+        return 0.0 if v is None else v
+
+    stopped = False
+    for epoch in range(start if phase == "main" else epochs, epochs):
+        if epoch:
+            loader = epoch_loader()
+        history.append(run_epoch(loader, sched))
         msg = f"epoch {epoch + 1}/{epochs}: loss {history[-1]:.3f}"
         if val_samples:
-            v = mean_ap(ema.module if ema is not None else model, val_samples)
-            v = 0.0 if v is None else v
+            v = validate()
             val_history.append(v)
             msg += f", validation mAP {100 * v:.1f}%"
             if v > best:
-                best, best_epoch = v, epoch + 1
-                best_state = {k: t.detach().clone()
-                              for k, t in (ema.module if ema is not None else model).state_dict().items()}
+                best, best_epoch, best_step = v, epoch + 1, step
+                best_state = kept_weights()
             log(msg)
             if epoch + 1 - best_epoch >= patience:
                 log(f"no improvement for {patience} epochs: stopping, keeping epoch {best_epoch}")
@@ -430,17 +471,42 @@ def train_detector(train_samples, epochs=10, batch_size=4, lr=None, pretrained=T
         else:
             log(msg)
         if resume_path and not stopped:
-            tmp = resume_path + ".tmp"
-            torch.save(dict(settings=settings, model=model.state_dict(), opt=opt.state_dict(),
-                            sched=sched.state_dict(), scaler=scaler.state_dict(),
-                            ema=ema.state_dict() if ema is not None else None,
-                            epoch=epoch + 1, step=step, history=history, val_history=val_history,
-                            best=best, best_epoch=best_epoch, best_state=best_state,
-                            rng=rng.getstate(), transform_rng=transform.get_state(),
-                            torch_rng=torch.get_rng_state()), tmp)
-            os.replace(tmp, resume_path)
+            save_resume(epoch + 1)
         if stopped:
             break
+    if cooldown_epochs > 0:
+        if phase == "main":
+            cool = _cooldown_plan(cooldown_epochs, best_state, best_epoch, lr_factor(best_step, total, warmup),
+                                  best, bool(val_samples), log)
+        if cool.get("run"):
+            n_cool = max(1, per_epoch * cooldown_epochs)
+            f0 = cool["start_factor"]
+            if phase == "main":  # start the cool-down from the kept (best) weights
+                model.load_state_dict(best_state)
+                if ema is not None:
+                    ema.module.load_state_dict(best_state)
+            cool_sched = torch.optim.lr_scheduler.LambdaLR(
+                opt, lambda it: f0 * max(0.0, 1.0 - it / n_cool))
+            if cool_sched_state is not None:  # resumed mid cool-down: same rate as before the break
+                cool_sched.load_state_dict(cool_sched_state)
+                for g, r in zip(opt.param_groups, cool_sched.get_last_lr()):
+                    g["lr"] = r
+            phase = "cooldown"
+            for c in range(cool_done, cooldown_epochs):
+                loss = run_epoch(epoch_loader(), cool_sched)
+                v = validate()
+                cool["val_map"].append(v)
+                cool_done = c + 1
+                log(f"cool-down epoch {cool_done}/{cooldown_epochs}: loss {loss:.3f}, "
+                    f"validation mAP {100 * v:.1f}%")
+                if v >= best:
+                    best, best_state, cool["kept"] = v, kept_weights(), True
+                cool["after"] = best if cool["kept"] else max(cool["val_map"])
+                if resume_path:
+                    save_resume(len(history))
+            log(f"best epoch {best_epoch} was at {100 * f0:.0f}% of the starting rate; cooled down "
+                f"{cooldown_epochs} epochs: validation mAP {100 * cool['before']:.1f}% -> "
+                f"{100 * cool['after']:.1f}% ({'kept' if cool['kept'] else 'not kept'})")
     if resume_path and not keep_resume and os.path.exists(resume_path):
         os.remove(resume_path)
     if best_state is not None:
@@ -450,7 +516,28 @@ def train_detector(train_samples, epochs=10, batch_size=4, lr=None, pretrained=T
     if stats is not None:
         stats.update(val_map=val_history, best_epoch=best_epoch or len(history),
                      epochs_run=len(history))
+        if cooldown_epochs > 0:
+            stats["cooldown"] = {k: v for k, v in cool.items() if k != "run"}
     return model, history
+
+
+COOLDOWN_MIN_FACTOR = 0.1  # best epoch already at or below 10% of the starting rate: no cool-down
+
+
+def _cooldown_plan(epochs, best_state, best_epoch, factor, best, has_val, log):
+    """Task 29l: decide whether to cool down. Returns the `stats["cooldown"]` dict (+ "run")."""
+    plan = dict(epochs=epochs, start_factor=float(factor), before=float(max(best, 0.0)),
+                after=float(max(best, 0.0)), kept=False, val_map=[], run=False)
+    if not has_val or best_state is None:
+        plan["skipped"] = "no validation photos"
+        log("cool-down skipped: it needs validation photos to judge it")
+    elif factor <= COOLDOWN_MIN_FACTOR:
+        plan["skipped"] = "best epoch already at a low rate"
+        log(f"cool-down skipped: best epoch {best_epoch} was already at {100 * factor:.0f}% "
+            f"of the starting rate")
+    else:
+        plan["run"] = True
+    return plan
 
 
 def save_detector(model, path, history=(), extra=None):
@@ -880,10 +967,28 @@ def degrade_decision(val_ab, own_ab=None, stress_ab=None):
     return True, f"validation holds and {' and '.join(gains)} improved: turn it on (--degrade-p 0.3)"
 
 
-def compare_checkpoints(a_path, b_path, val, test, classes=OBJECT_NAMES):
-    """Paired A/B of two saved detectors (A = without, B = with phone-camera effects):
-    validation mAP, your footage in the test set, and the stress (motion-blur) test.
-    Returns the printable lines."""
+def cooldown_decision(val_ab, own_ab=None, stress_ab=None, all_ab=None):
+    """Task 29l: turn the cool-down on only if validation mAP does not drop (lower end of the
+    paired range above -0.01) AND your footage or the whole test set clearly improves."""
+    if val_ab is None:
+        return False, "no validation boxes to compare on: keep --cooldown-epochs 0"
+    if val_ab[1][0] <= -0.01:
+        return False, "validation mAP may drop: keep --cooldown-epochs 0"
+    gains = [n for n, ab in (("your footage", own_ab), ("all test photos", all_ab))
+             if ab is not None and ab[2] == "helped"]
+    if not gains:
+        return False, "no clear gain on your footage or the whole test set: keep --cooldown-epochs 0"
+    return True, f"validation holds and {' and '.join(gains)} improved: turn it on (--cooldown-epochs 2)"
+
+
+CHANGES = {"degrade": degrade_decision, "cooldown": cooldown_decision}
+
+
+def compare_checkpoints(a_path, b_path, val, test, classes=OBJECT_NAMES, change="degrade"):
+    """Paired A/B of two saved detectors (A = without the change, B = with it): validation
+    mAP, your footage in the test set, and the stress (motion-blur) test; with
+    change="cooldown" also all test photos. The last line is the keep/turn-on advice for
+    that change (`CHANGES`). Returns the printable lines."""
     a, _ = load_detector(a_path)
     b, _ = load_detector(b_path)
 
@@ -898,11 +1003,13 @@ def compare_checkpoints(a_path, b_path, val, test, classes=OBJECT_NAMES):
     own = [x for x in test if x.source == "own"]
     rows = (("validation", ab(val)), ("your footage (test)", ab(own)),
             ("stress test (motion blur)", ab(test, stress=True)))
+    if change == "cooldown":
+        rows += (("all test photos", ab(test)),)
     lines = [f"B ({b_path}) minus A ({a_path}), mAP@0.5 points:"]
     for name, r in rows:
         lines.append(f"  {name:<28}" + ("no boxes" if r is None else
                      f"{100 * r[0]:+.1f}  (range {100 * r[1][0]:+.1f} to {100 * r[1][1]:+.1f}: {r[2]})"))
-    lines.append(degrade_decision(*(r for _, r in rows))[1])
+    lines.append(CHANGES[change](*(r for _, r in rows))[1])
     return lines
 
 
@@ -930,6 +1037,9 @@ def main(argv=None):
                    help="chance of training on a zoomed window around a box (pairs with --tta tiles)")
     t.add_argument("--degrade-p", type=float, default=0.0,
                    help="chance of one phone-camera effect (blur, noise, JPEG) per training photo, e.g. 0.3 (0 = off)")
+    t.add_argument("--cooldown-epochs", type=int, default=0,
+                   help="after training, settle the kept weights at a falling rate for this many "
+                        "epochs, e.g. 2 (task 29l; 0 = off; kept only if validation holds)")
     t.add_argument("--ema-decay", type=float, default=0.0,
                    help="moving average of the weights, e.g. 0.995 (0 = off)")
     t.add_argument("--resume", default=None, metavar="PATH",
@@ -954,6 +1064,8 @@ def main(argv=None):
     c.add_argument("--a", required=True, help="checkpoint trained WITHOUT the change")
     c.add_argument("--b", required=True, help="checkpoint trained WITH the change")
     c.add_argument("--val-frac", type=float, default=0.15, help="same as used in train")
+    c.add_argument("--change", choices=sorted(CHANGES), default="degrade",
+                   help="which change B has, for the keep/turn-on advice in the last line")
     a = p.parse_args(argv)
     samples, pending = scan_detection(a.root)
     from .gold import default_gold_dir, gold_samples, load_gold, remove_gold, verify_gold
@@ -966,7 +1078,7 @@ def main(argv=None):
     negs_train, negs_test = split_detection(scan_negatives(a.root))
     if a.cmd == "compare":
         val = split_detection(train, a.val_frac, scenes=scenes)[1] if a.val_frac > 0 else []
-        print("\n".join(compare_checkpoints(a.a, a.b, val, test)))
+        print("\n".join(compare_checkpoints(a.a, a.b, val, test, change=a.change)))
         return
     if a.cmd == "train":
         fit, val = (split_detection(train, a.val_frac, scenes=scenes) if a.val_frac > 0
@@ -980,7 +1092,7 @@ def main(argv=None):
                                      neg_frac=a.neg_frac, zoom_crop_p=a.zoom_crop_p,
                                      ema_decay=a.ema_decay, resume_path=a.resume,
                                      workers=a.workers, gold=gold, keep_resume=True,
-                                     degrade_p=a.degrade_p)
+                                     degrade_p=a.degrade_p, cooldown_epochs=a.cooldown_epochs)
         cuts = best_thresholds(model, val) if val else {}
         if cuts:
             print(format_cutoffs(cutoff_table(predict_samples(model, val, 0.05), cuts=cuts)))

@@ -518,11 +518,12 @@ def prepare_training_photos(root, photos_dir=None, snapshot_dir=None, cap=300, n
 
 
 def colab_retrain_fn(root, models_dir, frames_dir, photos_dir=None, gold_dir=None, epochs=15,
-                     workers=2, noise_floor=True, snapshot_dir=None, log=print):
+                     workers=2, noise_floor=True, snapshot_dir=None, cooldown_epochs=0, log=print):
     """retrain_fn for Colab: put the original photos in `root` (from the Drive snapshot when
     possible, task 29d), measure any missing noise-floor seeds (only with a gold set; again
     whenever the snapshot changes), then train + gate one candidate on the original photos +
-    approved walk frames. The gold set lives in `gold_dir` (Drive)."""
+    approved walk frames. The gold set lives in `gold_dir` (Drive). `cooldown_epochs` > 0
+    turns on the task 29l cool-down (a new recipe, so the noise floor is measured again)."""
     from argparse import Namespace
     from . import retrain
     from .selflabel import self_samples
@@ -532,7 +533,7 @@ def colab_retrain_fn(root, models_dir, frames_dir, photos_dir=None, gold_dir=Non
         photos = prepare_training_photos(root, photos_dir, snapshot_dir, log=log)
         sid = photos["snapshot"]
         a = Namespace(root=root, gold_dir=gold_dir, epochs=epochs, batch_size=4, patience=4,
-                      workers=workers, max_batches=None)
+                      workers=workers, max_batches=None, cooldown_epochs=cooldown_epochs)
         base, gsamps, gold, kwargs = retrain._data(a, log)
         if noise_floor and gsamps:
             missing = retrain.noise_progress(models_dir, retrain.recipe_of(kwargs, training_set=sid),
