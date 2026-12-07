@@ -3,6 +3,72 @@
 Daily notes from the research advisor. The dev routine reads the roadmap tasks tagged
 `[research YYYY-MM-DD]`; this file holds the reasoning and sources behind them.
 
+## 2026-12-07
+
+**Summary.** Twenty-one pull requests are open; the newest, #76 (research 12-06, new task 29o), already contains all the others
+(#75, #74, #73, #72, #71, #70, #69, #68, #67, #66, #65, #64, #63, #62, #61, #60, #59, #58, #57, #55), so I started from it. The dev
+routine builds **29l** today (Mon 12-07), then 29m, 29n and 29o; their plans still match the code, so no change there. Today's scan of
+new models and library releases found nothing to adopt (details below), so I looked at a practical risk that grows once 29o spreads
+experiments over many Colab sessions: **what happens when Colab gives Alex no GPU.** On the free tier a GPU is not guaranteed; after
+heavy use Colab says it "cannot connect to a GPU backend" and offers **"Connect without GPU"** (forum reports: access usually returns
+within about a day). Both training notebooks only *print* `GPU available: False` and carry on. On a CPU the detector training
+(640x960 photos, ~15 rounds) would take many hours, almost certainly longer than the session lasts; in the learning loop a candidate
+would be trained without mixed precision (AMP is on only on CUDA), i.e. not quite the recipe the saved noise floor was measured with;
+and with 29o an experiment could start on CPU and use up a whole "one experiment per session" slot. **One roadmap change:** new
+task **29p**, a GPU check at the top of the two training notebooks that stops "Run all" with a plain message (override flag for the
+rare case Alex really wants CPU), and the GPU name recorded with each trained model.
+
+### Recommendations
+
+**1. Stop before training when the session has no GPU, and record which GPU trained each model (new task 29p; tiny effort, very low risk).**
+- What: in the first code cell of `spatial_colab.ipynb` and `learning_loop.ipynb`, right after the `step` helper, add
+  `ALLOW_CPU = False`; if `torch.cuda.is_available()` is False and `ALLOW_CPU` is False, raise `SystemExit` (the same way 29h stops
+  "Run all") with a plain message: no GPU in this session; Runtime -> Change runtime type -> T4 GPU; if Colab says you have reached
+  its usage limits, try again tomorrow; nothing was changed in Drive. When a GPU is present, print its name and memory
+  (`torch.cuda.get_device_name(0)`, `torch.cuda.get_device_properties(0).total_memory`). In `train_detector`, store
+  `stats["device"]` (GPU name or "cpu") and `stats["amp"]` and save them in the checkpoint; `retrain`/the loop summary print the
+  device line; once 29o is built, its verdict JSON stores the device too. `try_spatial.ipynb` and `gold_set.ipynb` (inference / OWLv2
+  only) get a one-line warning instead of a stop ("no GPU: this works but is slower").
+- Why here: Alex presses "Run all" and walks away; a CPU session silently burns hours and can leave a half-trained resume file, and
+  a CPU-trained loop candidate differs from the recipe the gate's noise floor assumes. 29o will make sessions more frequent, so
+  hitting the free-tier limit becomes more likely.
+- Expected gain: no accuracy change; avoids wasted sessions and a confusing "it ran all afternoon" result. Effort: ~15 lines + 3
+  tests. Risk: very low (with a GPU nothing changes but one print line). Licence: own code.
+- How to build it: see roadmap 29p.
+
+### Considered but not recommended
+- **Apple Depth Pro 2 (metric, temporally consistent depth for photos and video; small "S" version ~24M parameters, Nov 2026):**
+  the weights are under Apple's research-only model licence (non-commercial), so not usable for claudeknows. Depth Anything V2
+  Small (Apache-2.0) stays.
+- **torchvision 0.28 / 0.29:** 0.28 removed the old video reading API (`torchvision.io.read_video`, `VideoReader`) and 0.29
+  deprecates the image decoders in favour of TorchCodec. I checked: claudeknows uses none of `torchvision.io` (frames come from
+  ffmpeg/OpenCV, photos from PIL), so no change is needed when Colab upgrades.
+- **New detectors:** nothing new and permissive since 12-06 (RF-DETR N/S/M/L stays the Apache-2.0 option; RTMDet is MIT but older).
+- **Google Cloud T4 end of support (1 Aug 2027):** applies to Compute Engine and Colab Enterprise configurations, not the free Colab
+  tier as far as I can see. Our training is GPU-agnostic (AMP float16 works on T4 and newer GPUs), so nothing to do; recording the
+  GPU name (29p) will make any future hardware change visible in the results.
+- **Anchor sizes / unfreezing more backbone layers:** checked torchvision's current defaults again (anchors 32-512, 3 of 6
+  MobileNet blocks trainable); both were considered on 10-22 and 11-27 and nothing new changes that reasoning.
+
+### For Alex to decide
+- Nothing new. Still open from earlier: hard photos in the gold set (11-26); RF-DETR / DEIMv2 (10-16); Depth Anything V3 Small vs V2
+  Small (10-19); SAM 3 as a third labeller (11-07).
+
+### Sources
+- Repo: `notebooks/spatial_colab.ipynb` and `notebooks/learning_loop.ipynb` (first code cell only prints `GPU available`),
+  `claudeknows/detector.py` (`train_detector`: device auto-detect, AMP only on CUDA; `build_detector` uses torchvision defaults).
+- Colab FAQ (dynamic usage limits, no guaranteed resources): https://research.google.com/colaboratory/faq.html
+- Forum reports of "Cannot connect to GPU backend" / "Connect without GPU" and access returning within about a day:
+  https://community.deeplearning.ai/t/you-cannot-currently-connect-to-a-gpu-due-to-usage-limits-in-colab/37813 ,
+  https://community.deeplearning.ai/t/i-have-reached-usage-limits-in-colab/142750
+- Google Cloud T4 end of support: https://docs.cloud.google.com/compute/docs/eol/t4-eos
+- Depth Pro 2 (paper and licence summaries): https://arxiv.org/pdf/2611.26603 ; https://huggingface.co/apple/DepthPro2 ;
+  https://explainx.ai/blog/apple-depth-pro-2-open-weights-metric-video-depth-focal-length-research-license-2026
+- torchvision 0.28 (video IO removed) and 0.29 (image decoders deprecated): https://newreleases.io/project/github/pytorch/vision/release/v0.28.0 ,
+  https://newreleases.io/project/github/pytorch/vision/release/v0.29.0
+- torchvision Faster R-CNN source (anchor sizes, trainable layers default 3): https://github.com/pytorch/vision/blob/main/torchvision/models/detection/faster_rcnn.py
+- RF-DETR licences: https://github.com/roboflow/rf-detr ; https://blog.roboflow.com/best-object-detection-models/
+
 ## 2026-12-06
 
 **Summary.** Nineteen pull requests are open; the newest, #75 (dev 12-04, tasks 29j and 29k), already contains all the others
