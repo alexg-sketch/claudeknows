@@ -3,6 +3,98 @@
 Daily notes from the research advisor. The dev routine reads the roadmap tasks tagged
 `[research YYYY-MM-DD]`; this file holds the reasoning and sources behind them.
 
+## 2026-12-08
+
+**Summary.** Twenty-three pull requests are open. The newest, #78 (dev 12-07, task 29l), already contains all the others (#77 back to
+#55), so I started from it. The dev routine builds **29m** next (Wed 12-09), then 29n, 29o and 29p. Their plans still match the code,
+so I changed none of them. The scan of new detectors and depth models found nothing new and permissive (details below). Instead I looked at
+**how honest the test score is for the internet photos**, and measured it directly. `split_detection` treats every Open Images photo
+as its own unit, but many photos come from the same Flickr photographer: often the same event, room, keyring or product shoot,
+taken minutes apart. I streamed the real Open Images label, box and photographer files and repeated the downloader's pick (first
+candidates in ID order). For **keys**, 38% of the 600 candidate photos share a photographer with another candidate, and one
+photographer alone has **33** keychain photos. In a random 80/20 split, **about 35% of key test photos have a same-photographer
+"sibling" in training**. For water bottles it is 16% and for shoes 9%. So the keys score, which every queued keys experiment (29m, 29n) will be judged by,
+is partly a "have I seen this photographer's keyring before" score. This is the same leak that 23h fixed for Alex's videos (same
+room), this time on the internet side. Published leakage studies find that near-duplicates across splits inflate test scores (up to 10% leaked images
+in common vision datasets; 5-30% inflated accuracy when one subject's images are split per image). The second gap: the report gives
+mAP numbers but never says **what kind of mistake** the model makes (missed objects, loose boxes, wrong object name, false alarms on
+the background). With small data and five optional experiments queued, that is what tells Alex which experiment matters. The standard
+tool for this is TIDE (ECCV 2020, MIT licence). **Two roadmap changes:** new tasks **29q** (group internet photos by photographer
+in the split) and **29r** (a plain mistake breakdown in the report), both after 29p.
+
+### Recommendations
+
+**1. Keep each photographer's internet photos on one side of the split (new task 29q; small effort, low risk, measurement only).**
+- What: `openimages.write_credits` already streams the Open Images metadata file (it has `AuthorProfileURL`). Also write
+  `web/photographers.json` (`{image_id: profile URL}`) from the same rows, at no extra download cost. `scene_groups` then gives web photos
+  whose photographer has 2+ photos *in the same object folder* one shared unit (`"photographer:<folder>:<sha1 of the URL>[:8]"`),
+  and `_split_detection` applies that mapping to web samples too (today it remaps only `source == "own"`). Every caller (train/test,
+  validation split, retrain, owlquery) already goes through `scene_groups` + `split_detection`, so they all get it. `_group_key`
+  (bootstrap ranges) uses the same unit, so a photographer's photos are resampled together.
+- Why here: measured above. Keys are the weakest object and the one most experiments target; a 35% leak means the keys test score
+  and the validation score used for early stopping and cut-offs (23a, 23m) are optimistic. This leak also favours the
+  wrong changes: an option that helps the model memorise one photographer's keyring looks like a win.
+- Expected gain: no accuracy gain. The keys test score will probably *drop* a few points, and that lower number is the honest one. Every A/B verdict on
+  keys after that is more trustworthy. Effort ~40 lines + tests. Risk: low. It changes which photos are test photos, so scores
+  before and after this change are not comparable (see roadmap: one log line, and 29o verdicts must record the split version).
+- Licence: own code; Open Images metadata (CC BY 4.0 annotations), already used for the credits file.
+- Not recommended (yet): capping photos per photographer in training (e.g. at most 5 of the 33). Keys are scarce and it would cut
+  key photos further; revisit if 29r shows keys failing on everything except that photographer's style.
+- How to build it: see roadmap 29q.
+
+**2. Say what kind of mistakes the model makes, per object (new task 29r; small effort, no risk, report only).**
+- What: a TIDE-style breakdown at each object's saved score cut-off (23m; 0.5 if none). For each ground-truth box: *found* (same name,
+  IoU >= 0.5), *loose box* (same name, best IoU 0.1-0.5), *called another object* (another name, IoU >= 0.5), *missed* (nothing
+  near it; also split by size bin). For each extra detection: *duplicate* (overlaps an already-found box), *on the background*
+  (IoU < 0.1 with every box). Thresholds 0.5 / 0.1 and the check order (loose, wrong name, duplicate, background) are TIDE's defaults
+  (`tidecv/quantify.py`). The report then names the biggest problem per object in one line, with a hint about which
+  existing switch targets it (missed small objects -> 29m / zoom crops; loose boxes -> label quality, look at the contact sheet;
+  background -> background-only photos `--neg-frac`; wrong name -> nothing queued, tell Alex).
+- Why here: mAP alone can't say *why* keys are weak. The answer decides which queued experiment is worth an evening of free GPU,
+  and it fits 29o's "one experiment per session" budget. It also shows whether OWLv2's loose key boxes (they become
+  training labels) are the problem rather than the detector.
+- Expected gain: none directly; better choices about what to try. Effort ~60 lines + tests, no new dependency (TIDE's package
+  needs COCO-format files and is no longer actively developed; the counting rules are short to write ourselves). Cost: runs on
+  predictions the report already makes, so zero extra GPU time. Licence: own code (TIDE is MIT if anyone wants to compare).
+- Honest limit: counts at one cut-off, not TIDE's full "mAP if this error were fixed" numbers. With a few hundred test boxes that is
+  plainer and steady enough. With few boxes per object the counts are small, so the line shows the box count next to them.
+- How to build it: see roadmap 29r.
+
+### Considered but not recommended
+- **Near-duplicate image search with CLIP/DINOv2 embeddings** (as in the 2025 leakage study and a 2026 camera-trap paper): catches
+  duplicates across photographers too, but needs a model download and GPU time. Grouping by photographer catches most of the risk for
+  free. Revisit only if 29r shows suspiciously perfect test photos.
+- **Capping photos per photographer:** see recommendation 1; it would cut scarce key photos.
+- **New detectors:** nothing new and permissive since 12-07 (RF-DETR N-L stays the Apache-2.0 option; DEIM Apache-2.0 but older;
+  Ultralytics models stay AGPL-3.0).
+- **Depth:** nothing new. MetricAnything and DepthART still have no confirmed licence or small weights; Depth Pro 2 S is
+  research-only (12-07).
+
+### For Alex to decide
+- **Order:** 29q changes which internet photos are test photos, so it would be cleanest to build it *before* 29o's experiments
+  start saving verdicts (otherwise the first verdicts get re-run once). I placed it after 29p as the rules require; if you agree,
+  you can move 29q up to just before 29o in ROADMAP.md (or tell the dev routine to).
+- Still open from earlier: hard photos in the gold set (11-26); RF-DETR / DEIMv2 (10-16); Depth Anything V3 Small vs V2 Small
+  (10-19); SAM 3 as a third labeller (11-07).
+
+### Sources
+- Own measurement (this session): streamed `oidv7-train-annotations-human-imagelabels.csv`, `oidv6-train-annotations-bbox.csv` and
+  `oidv6-train-images-with-labels-with-rotation.csv` (column `AuthorProfileURL`) from storage.googleapis.com/openimages, took the
+  first candidates in ID order as `find_candidates`/`download_object` do (water bottle: label + Bottle box, 300 of 1,183; keys: all
+  615 Key/Keychain-labelled, 600 with metadata; shoes: first 300 Footwear-boxed), 20 random 80/20 splits. Water bottle: 267
+  photographers for 300 photos, 16% of test photos have a same-photographer train photo. Keys: 436 for 600, 35%, largest 33.
+  Shoes: 283 for 300, 9%. (Only ~20-30% of key photos download, so the real numbers vary a little.)
+- Repo: `claudeknows/detection_data.py` (`scene_groups`: "Open Images photos stay one group each"; `_split_detection` remaps only
+  own samples), `claudeknows/objects.py` (`split_by_group`), `claudeknows/detector.py` (`_group_key`, `build_report`, `_match`,
+  `cutoff_table`), `claudeknows/openimages.py` (`write_credits` already reads the metadata rows).
+- Data Leakage in Visual Datasets (2025; hard and soft leakage, up to 10%): https://arxiv.org/html/2508.17416v1
+- Grouped splitting of bursts of near-identical images (2026 camera-trap fine-tuning study): https://arxiv.org/pdf/2610.32573
+- Bolya et al., TIDE: A General Toolbox for Identifying Object Detection Errors (ECCV 2020): https://arxiv.org/abs/2008.08115 ;
+  code (MIT, thresholds 0.5 / 0.1, check order): https://github.com/dbolya/tide ,
+  https://raw.githubusercontent.com/dbolya/tide/master/tidecv/quantify.py
+- RF-DETR licences: https://github.com/roboflow/rf-detr ; DEIM: https://playground.roboflow.com/models/intellindust-ai-lab/deim
+- MetricAnything: https://arxiv.org/abs/2601.22054 ; Depth Pro 2 S: https://huggingface.co/apple/DepthPro2-S
+
 ## 2026-12-07
 
 **Summary.** Twenty-one pull requests are open; the newest, #76 (research 12-06, new task 29o), already contains all the others
