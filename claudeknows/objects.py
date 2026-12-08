@@ -24,7 +24,7 @@ from pathlib import Path
 from PIL import Image, ImageOps
 from torch.utils.data import Dataset
 
-from .frames import MAX_SIDE, PHOTO_EXTS, VIDEO_EXTS, extract_frames
+from .frames import BEST_OF, MAX_SIDE, PHOTO_EXTS, VIDEO_EXTS, extract_frames
 
 OBJECT_NAMES = ("water_bottle", "keys", "shoes")
 SOURCES = ("web", "own")
@@ -63,7 +63,7 @@ def _open_photo(path, max_side=MAX_SIDE):
 
 
 def import_own(drive_dir, root="data/objects", objects=OBJECT_NAMES, fps=2.0,
-               backend="auto", log=print, max_side=MAX_SIDE):
+               backend="auto", log=print, max_side=MAX_SIDE, best_of=BEST_OF):
     """Copy Alex's photos and turn his videos into frames. Returns a summary dict.
 
     Safe to re-run (done videos/photos are skipped). Missing folders are ignored.
@@ -99,7 +99,8 @@ def import_own(drive_dir, root="data/objects", objects=OBJECT_NAMES, fps=2.0,
                     continue
                 try:
                     kept, skipped = extract_frames(f, out, fps=fps, prefix=prefix,
-                                                   backend=backend, max_side=max_side)
+                                                   backend=backend, max_side=max_side,
+                                                   best_of=best_of)
                 except Exception:
                     info["unreadable"].append(f.name)
                     continue

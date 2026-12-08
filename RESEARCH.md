@@ -3,6 +3,1116 @@
 Daily notes from the research advisor. The dev routine reads the roadmap tasks tagged
 `[research YYYY-MM-DD]`; this file holds the reasoning and sources behind them.
 
+## 2026-12-08
+
+**Summary.** Twenty-three pull requests are open. The newest, #78 (dev 12-07, task 29l), already contains all the others (#77 back to
+#55), so I started from it. The dev routine builds **29m** next (Wed 12-09), then 29n, 29o and 29p. Their plans still match the code,
+so I changed none of them. The scan of new detectors and depth models found nothing new and permissive (details below). Instead I looked at
+**how honest the test score is for the internet photos**, and measured it directly. `split_detection` treats every Open Images photo
+as its own unit, but many photos come from the same Flickr photographer: often the same event, room, keyring or product shoot,
+taken minutes apart. I streamed the real Open Images label, box and photographer files and repeated the downloader's pick (first
+candidates in ID order). For **keys**, 38% of the 600 candidate photos share a photographer with another candidate, and one
+photographer alone has **33** keychain photos. In a random 80/20 split, **about 35% of key test photos have a same-photographer
+"sibling" in training**. For water bottles it is 16% and for shoes 9%. So the keys score, which every queued keys experiment (29m, 29n) will be judged by,
+is partly a "have I seen this photographer's keyring before" score. This is the same leak that 23h fixed for Alex's videos (same
+room), this time on the internet side. Published leakage studies find that near-duplicates across splits inflate test scores (up to 10% leaked images
+in common vision datasets; 5-30% inflated accuracy when one subject's images are split per image). The second gap: the report gives
+mAP numbers but never says **what kind of mistake** the model makes (missed objects, loose boxes, wrong object name, false alarms on
+the background). With small data and five optional experiments queued, that is what tells Alex which experiment matters. The standard
+tool for this is TIDE (ECCV 2020, MIT licence). **Two roadmap changes:** new tasks **29q** (group internet photos by photographer
+in the split) and **29r** (a plain mistake breakdown in the report), both after 29p.
+
+### Recommendations
+
+**1. Keep each photographer's internet photos on one side of the split (new task 29q; small effort, low risk, measurement only).**
+- What: `openimages.write_credits` already streams the Open Images metadata file (it has `AuthorProfileURL`). Also write
+  `web/photographers.json` (`{image_id: profile URL}`) from the same rows, at no extra download cost. `scene_groups` then gives web photos
+  whose photographer has 2+ photos *in the same object folder* one shared unit (`"photographer:<folder>:<sha1 of the URL>[:8]"`),
+  and `_split_detection` applies that mapping to web samples too (today it remaps only `source == "own"`). Every caller (train/test,
+  validation split, retrain, owlquery) already goes through `scene_groups` + `split_detection`, so they all get it. `_group_key`
+  (bootstrap ranges) uses the same unit, so a photographer's photos are resampled together.
+- Why here: measured above. Keys are the weakest object and the one most experiments target; a 35% leak means the keys test score
+  and the validation score used for early stopping and cut-offs (23a, 23m) are optimistic. This leak also favours the
+  wrong changes: an option that helps the model memorise one photographer's keyring looks like a win.
+- Expected gain: no accuracy gain. The keys test score will probably *drop* a few points, and that lower number is the honest one. Every A/B verdict on
+  keys after that is more trustworthy. Effort ~40 lines + tests. Risk: low. It changes which photos are test photos, so scores
+  before and after this change are not comparable (see roadmap: one log line, and 29o verdicts must record the split version).
+- Licence: own code; Open Images metadata (CC BY 4.0 annotations), already used for the credits file.
+- Not recommended (yet): capping photos per photographer in training (e.g. at most 5 of the 33). Keys are scarce and it would cut
+  key photos further; revisit if 29r shows keys failing on everything except that photographer's style.
+- How to build it: see roadmap 29q.
+
+**2. Say what kind of mistakes the model makes, per object (new task 29r; small effort, no risk, report only).**
+- What: a TIDE-style breakdown at each object's saved score cut-off (23m; 0.5 if none). For each ground-truth box: *found* (same name,
+  IoU >= 0.5), *loose box* (same name, best IoU 0.1-0.5), *called another object* (another name, IoU >= 0.5), *missed* (nothing
+  near it; also split by size bin). For each extra detection: *duplicate* (overlaps an already-found box), *on the background*
+  (IoU < 0.1 with every box). Thresholds 0.5 / 0.1 and the check order (loose, wrong name, duplicate, background) are TIDE's defaults
+  (`tidecv/quantify.py`). The report then names the biggest problem per object in one line, with a hint about which
+  existing switch targets it (missed small objects -> 29m / zoom crops; loose boxes -> label quality, look at the contact sheet;
+  background -> background-only photos `--neg-frac`; wrong name -> nothing queued, tell Alex).
+- Why here: mAP alone can't say *why* keys are weak. The answer decides which queued experiment is worth an evening of free GPU,
+  and it fits 29o's "one experiment per session" budget. It also shows whether OWLv2's loose key boxes (they become
+  training labels) are the problem rather than the detector.
+- Expected gain: none directly; better choices about what to try. Effort ~60 lines + tests, no new dependency (TIDE's package
+  needs COCO-format files and is no longer actively developed; the counting rules are short to write ourselves). Cost: runs on
+  predictions the report already makes, so zero extra GPU time. Licence: own code (TIDE is MIT if anyone wants to compare).
+- Honest limit: counts at one cut-off, not TIDE's full "mAP if this error were fixed" numbers. With a few hundred test boxes that is
+  plainer and steady enough. With few boxes per object the counts are small, so the line shows the box count next to them.
+- How to build it: see roadmap 29r.
+
+### Considered but not recommended
+- **Near-duplicate image search with CLIP/DINOv2 embeddings** (as in the 2025 leakage study and a 2026 camera-trap paper): catches
+  duplicates across photographers too, but needs a model download and GPU time. Grouping by photographer catches most of the risk for
+  free. Revisit only if 29r shows suspiciously perfect test photos.
+- **Capping photos per photographer:** see recommendation 1; it would cut scarce key photos.
+- **New detectors:** nothing new and permissive since 12-07 (RF-DETR N-L stays the Apache-2.0 option; DEIM Apache-2.0 but older;
+  Ultralytics models stay AGPL-3.0).
+- **Depth:** nothing new. MetricAnything and DepthART still have no confirmed licence or small weights; Depth Pro 2 S is
+  research-only (12-07).
+
+### For Alex to decide
+- **Order:** 29q changes which internet photos are test photos, so it would be cleanest to build it *before* 29o's experiments
+  start saving verdicts (otherwise the first verdicts get re-run once). I placed it after 29p as the rules require; if you agree,
+  you can move 29q up to just before 29o in ROADMAP.md (or tell the dev routine to).
+- Still open from earlier: hard photos in the gold set (11-26); RF-DETR / DEIMv2 (10-16); Depth Anything V3 Small vs V2 Small
+  (10-19); SAM 3 as a third labeller (11-07).
+
+### Sources
+- Own measurement (this session): streamed `oidv7-train-annotations-human-imagelabels.csv`, `oidv6-train-annotations-bbox.csv` and
+  `oidv6-train-images-with-labels-with-rotation.csv` (column `AuthorProfileURL`) from storage.googleapis.com/openimages, took the
+  first candidates in ID order as `find_candidates`/`download_object` do (water bottle: label + Bottle box, 300 of 1,183; keys: all
+  615 Key/Keychain-labelled, 600 with metadata; shoes: first 300 Footwear-boxed), 20 random 80/20 splits. Water bottle: 267
+  photographers for 300 photos, 16% of test photos have a same-photographer train photo. Keys: 436 for 600, 35%, largest 33.
+  Shoes: 283 for 300, 9%. (Only ~20-30% of key photos download, so the real numbers vary a little.)
+- Repo: `claudeknows/detection_data.py` (`scene_groups`: "Open Images photos stay one group each"; `_split_detection` remaps only
+  own samples), `claudeknows/objects.py` (`split_by_group`), `claudeknows/detector.py` (`_group_key`, `build_report`, `_match`,
+  `cutoff_table`), `claudeknows/openimages.py` (`write_credits` already reads the metadata rows).
+- Data Leakage in Visual Datasets (2025; hard and soft leakage, up to 10%): https://arxiv.org/html/2508.17416v1
+- Grouped splitting of bursts of near-identical images (2026 camera-trap fine-tuning study): https://arxiv.org/pdf/2610.32573
+- Bolya et al., TIDE: A General Toolbox for Identifying Object Detection Errors (ECCV 2020): https://arxiv.org/abs/2008.08115 ;
+  code (MIT, thresholds 0.5 / 0.1, check order): https://github.com/dbolya/tide ,
+  https://raw.githubusercontent.com/dbolya/tide/master/tidecv/quantify.py
+- RF-DETR licences: https://github.com/roboflow/rf-detr ; DEIM: https://playground.roboflow.com/models/intellindust-ai-lab/deim
+- MetricAnything: https://arxiv.org/abs/2601.22054 ; Depth Pro 2 S: https://huggingface.co/apple/DepthPro2-S
+
+## 2026-12-07
+
+**Summary.** Twenty-one pull requests are open; the newest, #76 (research 12-06, new task 29o), already contains all the others
+(#75, #74, #73, #72, #71, #70, #69, #68, #67, #66, #65, #64, #63, #62, #61, #60, #59, #58, #57, #55), so I started from it. The dev
+routine builds **29l** today (Mon 12-07), then 29m, 29n and 29o; their plans still match the code, so no change there. Today's scan of
+new models and library releases found nothing to adopt (details below), so I looked at a practical risk that grows once 29o spreads
+experiments over many Colab sessions: **what happens when Colab gives Alex no GPU.** On the free tier a GPU is not guaranteed; after
+heavy use Colab says it "cannot connect to a GPU backend" and offers **"Connect without GPU"** (forum reports: access usually returns
+within about a day). Both training notebooks only *print* `GPU available: False` and carry on. On a CPU the detector training
+(640x960 photos, ~15 rounds) would take many hours, almost certainly longer than the session lasts; in the learning loop a candidate
+would be trained without mixed precision (AMP is on only on CUDA), i.e. not quite the recipe the saved noise floor was measured with;
+and with 29o an experiment could start on CPU and use up a whole "one experiment per session" slot. **One roadmap change:** new
+task **29p**, a GPU check at the top of the two training notebooks that stops "Run all" with a plain message (override flag for the
+rare case Alex really wants CPU), and the GPU name recorded with each trained model.
+
+### Recommendations
+
+**1. Stop before training when the session has no GPU, and record which GPU trained each model (new task 29p; tiny effort, very low risk).**
+- What: in the first code cell of `spatial_colab.ipynb` and `learning_loop.ipynb`, right after the `step` helper, add
+  `ALLOW_CPU = False`; if `torch.cuda.is_available()` is False and `ALLOW_CPU` is False, raise `SystemExit` (the same way 29h stops
+  "Run all") with a plain message: no GPU in this session; Runtime -> Change runtime type -> T4 GPU; if Colab says you have reached
+  its usage limits, try again tomorrow; nothing was changed in Drive. When a GPU is present, print its name and memory
+  (`torch.cuda.get_device_name(0)`, `torch.cuda.get_device_properties(0).total_memory`). In `train_detector`, store
+  `stats["device"]` (GPU name or "cpu") and `stats["amp"]` and save them in the checkpoint; `retrain`/the loop summary print the
+  device line; once 29o is built, its verdict JSON stores the device too. `try_spatial.ipynb` and `gold_set.ipynb` (inference / OWLv2
+  only) get a one-line warning instead of a stop ("no GPU: this works but is slower").
+- Why here: Alex presses "Run all" and walks away; a CPU session silently burns hours and can leave a half-trained resume file, and
+  a CPU-trained loop candidate differs from the recipe the gate's noise floor assumes. 29o will make sessions more frequent, so
+  hitting the free-tier limit becomes more likely.
+- Expected gain: no accuracy change; avoids wasted sessions and a confusing "it ran all afternoon" result. Effort: ~15 lines + 3
+  tests. Risk: very low (with a GPU nothing changes but one print line). Licence: own code.
+- How to build it: see roadmap 29p.
+
+### Considered but not recommended
+- **Apple Depth Pro 2 (metric, temporally consistent depth for photos and video; small "S" version ~24M parameters, Nov 2026):**
+  the weights are under Apple's research-only model licence (non-commercial), so not usable for claudeknows. Depth Anything V2
+  Small (Apache-2.0) stays.
+- **torchvision 0.28 / 0.29:** 0.28 removed the old video reading API (`torchvision.io.read_video`, `VideoReader`) and 0.29
+  deprecates the image decoders in favour of TorchCodec. I checked: claudeknows uses none of `torchvision.io` (frames come from
+  ffmpeg/OpenCV, photos from PIL), so no change is needed when Colab upgrades.
+- **New detectors:** nothing new and permissive since 12-06 (RF-DETR N/S/M/L stays the Apache-2.0 option; RTMDet is MIT but older).
+- **Google Cloud T4 end of support (1 Aug 2027):** applies to Compute Engine and Colab Enterprise configurations, not the free Colab
+  tier as far as I can see. Our training is GPU-agnostic (AMP float16 works on T4 and newer GPUs), so nothing to do; recording the
+  GPU name (29p) will make any future hardware change visible in the results.
+- **Anchor sizes / unfreezing more backbone layers:** checked torchvision's current defaults again (anchors 32-512, 3 of 6
+  MobileNet blocks trainable); both were considered on 10-22 and 11-27 and nothing new changes that reasoning.
+
+### For Alex to decide
+- Nothing new. Still open from earlier: hard photos in the gold set (11-26); RF-DETR / DEIMv2 (10-16); Depth Anything V3 Small vs V2
+  Small (10-19); SAM 3 as a third labeller (11-07).
+
+### Sources
+- Repo: `notebooks/spatial_colab.ipynb` and `notebooks/learning_loop.ipynb` (first code cell only prints `GPU available`),
+  `claudeknows/detector.py` (`train_detector`: device auto-detect, AMP only on CUDA; `build_detector` uses torchvision defaults).
+- Colab FAQ (dynamic usage limits, no guaranteed resources): https://research.google.com/colaboratory/faq.html
+- Forum reports of "Cannot connect to GPU backend" / "Connect without GPU" and access returning within about a day:
+  https://community.deeplearning.ai/t/you-cannot-currently-connect-to-a-gpu-due-to-usage-limits-in-colab/37813 ,
+  https://community.deeplearning.ai/t/i-have-reached-usage-limits-in-colab/142750
+- Google Cloud T4 end of support: https://docs.cloud.google.com/compute/docs/eol/t4-eos
+- Depth Pro 2 (paper and licence summaries): https://arxiv.org/pdf/2611.26603 ; https://huggingface.co/apple/DepthPro2 ;
+  https://explainx.ai/blog/apple-depth-pro-2-open-weights-metric-video-depth-focal-length-research-license-2026
+- torchvision 0.28 (video IO removed) and 0.29 (image decoders deprecated): https://newreleases.io/project/github/pytorch/vision/release/v0.28.0 ,
+  https://newreleases.io/project/github/pytorch/vision/release/v0.29.0
+- torchvision Faster R-CNN source (anchor sizes, trainable layers default 3): https://github.com/pytorch/vision/blob/main/torchvision/models/detection/faster_rcnn.py
+- RF-DETR licences: https://github.com/roboflow/rf-detr ; https://blog.roboflow.com/best-object-detection-models/
+
+## 2026-12-06
+
+**Summary.** Nineteen pull requests are open; the newest, #75 (dev 12-04, tasks 29j and 29k), already contains all the others
+(#74, #73, #72, #71, #70, #69, #68, #67, #66, #65, #64, #63, #62, #61, #60, #59, #58, #57, #55), so I started from it. The dev
+routine builds **29l** next (Mon 12-07), then 29m and 29n; their plans still match the code, so no change there. Today I looked
+at **how the notebook decides whether an optional training change helped**, because the queue is now full of them: 6b (pasted
+objects), 6c (phone-camera effects, 29e), and soon 29l (cool-down), 29m (practise keys more) and 29n (partly hidden). Each one is
+a whole extra training of 45-60 minutes, and today `detector compare` says "helped" when the paired range over *test photos*
+excludes 0. That range ignores two things: (1) **seed noise**, i.e. two trainings of the *same* recipe with different random
+draws already differ (Google's Deep Learning Tuning Playbook: trial variance alone "can produce statistically significant
+differences"; a 2026 small-dataset detection study measured a 12-43% coefficient of variation across 3 seeds and treats deltas
+under ~1 mAP as ties), and (2) **several experiments judged at once**: with five experiments at 95% each, there is roughly a 1 in 8
+chance at least one "helped" is luck. The learning loop's gate already handles (1) with its noise floor (task 27/28), but that
+floor is measured on the gold set, which experiments must not use. Also, with five experiments on, one "Run all" would need about
+5 hours of free-Colab GPU in a single session (free sessions can be cut well before the 12-hour maximum), and 6b/6c have no
+resume file, so a disconnect throws away a whole experiment. **One roadmap change:** new task **29o** (fair, affordable
+experiments), placed after 29n. New-model scan: nothing new and permissive this week (RF-DETR N/S/M/L stays Apache-2.0; rfdetr 1.12
+moved its tiny Atto/Femto/Pico sizes to a new backbone, still under Roboflow's PML licence, so not for us; YOLO26 is AGPL-3.0).
+
+### Recommendations
+
+**1. Fair, affordable experiments: one per session, resumable, judged against seed noise and corrected for several looks (new task 29o; small effort, low risk).**
+- What: (a) each optional experiment in `spatial_colab.ipynb` trains with its own resume file and saves its model and verdict to
+  Drive `claudeknows_models/experiments/`; "Run all" runs at most `MAX_EXPERIMENTS_PER_RUN = 1` unfinished experiment and
+  prints the saved verdicts of finished ones, so the experiments spread over several days instead of one 5-hour session.
+  (b) A one-off **"seed twin"** experiment, run first: the normal recipe trained with `--seed 1` (new CLI flag; the
+  validation split must not move) and compared with the normal model. Its difference on each row (validation, your footage,
+  stress views) is the "no-change" difference; later experiments only count as "helped" if their gain is also bigger than it.
+  (c) `compare` widens its range by the number of experiments judged (Bonferroni: 95% -> 99% for five), so trying more ideas
+  does not by itself produce more false "helped" verdicts.
+- Why here: our test sets are small (a few hundred photos, a handful of Alex's videos), so a single training pair is noisy; the
+  five queued experiments are each "off by default, turn on if compare says helped", so a false "helped" turns on an option for
+  good (and also enters the loop's recipe). Free Colab GPU time is the scarcest resource, and resume (23n) already exists, it is
+  just not used by the experiment steps.
+- Expected gain: no mAP by itself; it protects every later decision (fewer wrong "turn it on" calls, which would otherwise cost
+  points silently) and stops losing an hour of GPU per disconnect. One seed twin costs one extra training, once per data snapshot.
+- Effort: ~60 lines + notebook cells + tests. Risk: low (with k = 1 and no seed-twin file, `compare` prints exactly today's lines
+  plus one note). Licence: own code only.
+- Honest limit: one seed pair is a rough noise estimate (the 11-14 entry showed a 5-seed estimate is much steadier). It is a
+  floor, not a full test; the loop gate keeps its 5-seed gold floor. If Alex later has spare GPU time, more seed twins can be added
+  to the same file (keep the largest difference).
+- How to build it: see roadmap 29o.
+
+### Considered but not recommended
+- **Short "screening" runs (e.g. 5 epochs) for experiments:** the Tuning Playbook allows short runs for exploration, but our
+  changes (cool-down, erasing, repeat sampling) act late in training or need the full schedule to show; a short run would judge
+  the wrong thing.
+- **Train all options on together, then drop one at a time:** fewer runs only if the bundle helps, and options interact (e.g.
+  erasing + phone effects both corrupt pixels); one at a time against a fixed baseline is clearer for a small project.
+- **Layer-wise learning rates / freezing more of the backbone:** the evidence for small detection data is mixed (a Tartu thesis
+  finds fine-tuning more layers still helps, with a smaller edge on less data; RarePlanes saw no gain from freezing); the 11-27
+  entry already rejected progressive unfreezing. Not worth an experiment slot.
+- **Depth Anything 3 metric:** the only metric DA3 checkpoint is Large (0.35B, Apache-2.0, needs the focal length); DA3-Small is
+  relative/multi-view only. Too big for a quick per-photo step next to V2 Small; nothing new to decide.
+- **torchvision 0.25 / 0.26 (torch 2.10 / 2.11):** both described as small releases; nothing found that touches the Faster R-CNN
+  or v2-transform code we use. The existing tests are the right guard when Colab upgrades.
+
+### For Alex to decide
+- Nothing new. When the experiments start, the notebook will tell you which one it ran that day and keep the results in Drive; you
+  only need to switch on the ones it says "turn on".
+- Still open from earlier: hard photos in the gold set (11-26); RF-DETR / DEIMv2 (10-16); Depth Anything V3 Small vs V2 Small
+  (10-19); SAM 3 as a third labeller (11-07).
+
+### Sources
+- Repo: `claudeknows/detector.py` (`compare_checkpoints`, `compare_runs`, `paired_differences` 95% range, `verdict`,
+  `degrade_decision`, `main`: no `--seed` flag), `notebooks/spatial_colab.ipynb` (steps 5, 6b, 6c: "about 45-60 minutes EACH",
+  no `--resume` on 6b/6c), `claudeknows/retrain.py` (gold-set noise floor, 5 seeds).
+- Google Research, Deep Learning Tuning Playbook (trial variance; run the best trial N times; incremental changes against a
+  baseline): https://github.com/google-research/tuning_playbook
+- Seed variance in small-dataset detection fine-tuning (3 seeds, 12-43% CV, deltas < ~1 mAP read as ties):
+  https://arxiv.org/pdf/2609.11310 ; Roboflow100-VL (10 seeds per dataset, high per-dataset variance): https://arxiv.org/pdf/2505.20612
+- Bouthillier et al., Accounting for Variance in Machine Learning Benchmarks (MLSys 2021): https://arxiv.org/abs/2103.03098
+- Bonferroni correction: https://en.wikipedia.org/wiki/Bonferroni_correction
+- Colab FAQ (free sessions up to 12 h, limits vary, not guaranteed): https://research.google.com/colaboratory/faq.html
+- Fine-tuning depth vs dataset size (Tartu thesis): https://dspace.ut.ee/items/0ee00175-ba34-4ae5-8944-b4cee9c8b680 ;
+  RarePlanes (freezing did not help): https://arxiv.org/pdf/2006.02963
+- RF-DETR licences and 1.12 notes: https://github.com/roboflow/rf-detr ; https://blog.roboflow.com/best-object-detection-models/
+- Depth Anything 3 Small model card (Apache-2.0, relative/multi-view): https://huggingface.co/depth-anything/da3-small
+- torchvision 0.26 release (small release, torch 2.11): https://newreleases.io/project/pypi/torchvision/release/0.26.0
+
+## 2026-12-03
+
+**Summary.** Eighteen pull requests are open; the newest, #73 (dev 12-02, tasks 29h and 29i), already contains all the others
+(#72, #71, #70, #69, #68, #67, #66, #65, #64, #63, #62, #61, #60, #59, #58, #57, #55), so I started from it. The dev routine builds
+**29j** next (Fri 12-04); its plan still matches the code (`selflabel.agree` passes raw OWLv2 boxes; `autobox.nms` exists), so no
+change there. Today I looked at Alex's third goal, **"any position, including partly hidden"** (he plans to film objects partly
+hidden), and found a gap no earlier entry covered: **nothing in training ever hides part of an object.** `train_transform` flips,
+turns, zooms, shifts, warps, colours and (29e) blurs, but every object stays fully visible, and `CompositePaste` deliberately
+rejects any paste that overlaps an existing box by more than 10%. Open Images photos are mostly clean, uncluttered shots, while keys
+on a real table are half under a wallet and shoes half under a chair. The standard, cheap fix is **object-aware random erasing**:
+cover a random patch *inside* a box, keep the label. It has a long track record (Random Erasing, VOC: Fast R-CNN 74.8 -> 76.2 mAP;
+GridMask on COCO Faster R-CNN about +0.9 AP at a normal schedule and more on long schedules, i.e. it helps most when a model would
+otherwise over-fit, which is our small-data case) and a 2025 study (BBoxCut) that masks parts of ground-truth boxes with
+**torchvision's Faster R-CNN**: 51.1 -> 53.9 mAP, beating plain whole-image Cutout (51.3) and region-aware random erasing (52.2).
+**One roadmap change:** new task **29n**, off by default, judged with the existing `detector compare`, plus a fixed "partly hidden"
+stress view in the report so the effect is measurable on test photos. New-model scan: still nothing new and permissive (RF-DETR
+Nano-Large stays the Apache-2.0 option; YOLO26 and the new YOLOE-26 come from Ultralytics, AGPL-3.0).
+
+### Recommendations
+
+**1. Hide part of an object in some training photos: object-aware random erasing (new task 29n; small effort, low risk, off by default).**
+- What: after all geometric steps (so boxes are final), with chance `hide_p` per photo, for each box with both sides >= 32 px and
+  chance 0.5, paint ONE rectangle inside the box covering 10-35% of the box area (aspect ratio 0.3-3.3, as in the Random Erasing
+  paper), filled with random-noise pixels (or, half the time, a random flat colour). Labels and boxes are unchanged (the object is
+  still there, just partly covered, like by another object). Never more than 40% of a box, and never on boxes under 32 px, so a small
+  far key is never wiped out while its label stays (the main way this augmentation can hurt).
+- Why here: goal 3 ("any position") and Alex's planned "partly hidden" videos; walk frames will be cluttered rooms, while the
+  training photos show whole objects. Keys are the object most often partly hidden (under things, in a hand), and copy-paste can't
+  teach this because it refuses overlaps (and box-only crops would paste background with them). It is a pixel-only change, the same
+  shape as 29e's `degrade`, so it reuses the same patterns (own rng, resume state, recipe entry only when on).
+- Expected gain: about 1-3 mAP points overall on a torchvision Faster R-CNN in the published studies, more on occluded objects; for
+  us mostly visible on Alex's own cluttered footage and the new "partly hidden" stress view. On clean test photos it may be +-0.
+- Effort: ~40 lines + tests. Risk: low (off by default, one paired A/B; the 32 px / 40% limits protect small keys). Cost: negligible
+  (a tensor slice per box). Licence: own code; `torchvision.transforms.v2.functional.erase` (BSD-3) or a plain tensor slice. Note:
+  do NOT use `v2.RandomErasing` in the box pipeline: in current torchvision it raises an error when given bounding boxes, and it
+  erases anywhere in the image, not inside boxes.
+- How to build it: see roadmap 29n.
+
+### Considered but not recommended
+- **Let pasted objects overlap existing ones (copy-paste occlusion):** Simple Copy-Paste does this with masks and shrinks the hidden
+  object's box; with box-only crops we would paste background rectangles and could not fix the covered box. Erasing gives the same
+  lesson without wrong boxes.
+- **GridMask / whole-image Cutout:** GridMask's biggest gain needs a 4x-long schedule; whole-image Cutout mostly erases background
+  (BBoxCut's table: +0.15 mAP only). The box-aware version is the one that targets our problem.
+- **Multi-scale input sizes (torchvision `min_size` tuple):** `RandomAffine(scale=(0.5, 1.5))` and 23j's zoom crops already vary
+  object size a lot; little extra to gain.
+- **YOLOE-26 (open-vocabulary, text and example prompts) as an OWLv2 alternative:** Ultralytics, AGPL-3.0; not for commercial use
+  without a paid licence.
+
+### For Alex to decide
+- Nothing new. Still open from earlier: hard photos in the gold set (11-26); 29h, 29i (now built in #73), 29j before your first real
+  walk; RF-DETR / DEIMv2 (10-16); Depth Anything V3 Small vs V2 Small (10-19); SAM 3 as a third labeller (11-07).
+- When you film the "partly hidden" videos, a mix helps: some with the object about a quarter hidden, some about half.
+
+### Sources
+- Repo: `claudeknows/detector.py` (`train_transform`, `degrade`, `stress_image`, `compare_checkpoints`), `claudeknows/composite.py`
+  (`MAX_OVERLAP = 0.1`), `claudeknows/retrain.py` (`recipe_of`), ROADMAP notes of 2026-10-10 ("partly hidden" videos).
+- Zhong et al., Random Erasing Data Augmentation (AAAI 2020; image-, object- and image+object-aware variants; VOC 74.8 -> 76.2):
+  https://arxiv.org/abs/1708.04896 ; https://ojs.aaai.org/index.php/AAAI/article/view/7000/6854
+- BBoxCut (2025; masks parts of ground-truth boxes; torchvision Faster R-CNN 51.14 -> 53.90, FCOS +3.26, DETR +1.9 on GWHD 2021):
+  https://arxiv.org/abs/2503.24032
+- Chen et al., GridMask Data Augmentation (Faster R-CNN R50-FPN COCO results by schedule): https://arxiv.org/abs/2001.04086
+- torchvision `v2.RandomErasing` docs and source (rejects bounding boxes):
+  https://docs.pytorch.org/vision/main/generated/torchvision.transforms.v2.RandomErasing.html ;
+  https://pytorch.org/vision/main/_modules/torchvision/transforms/v2/_augment.html
+- Occlusion in computer vision (Roboflow guide; erasing must not leave labels on fully hidden objects):
+  https://blog.roboflow.com/occlusion-computer-vision/
+- Few-shot copy-paste with box-only crops (background inside pasted boxes): https://arxiv.org/abs/2206.05730
+- RF-DETR licences: https://cdn.jsdelivr.net/gh/roboflow/rf-detr@develop/README.md ; YOLO26 (AGPL-3.0):
+  https://playground.roboflow.com/models/ultralytics/yolo26 ; YOLOE-26: https://arxiv.org/abs/2606.03748
+- (arxiv.org was not reachable from this session; paper numbers are from search summaries.)
+
+## 2026-11-30
+
+**Summary.** Fifteen pull requests are open; the newest, #70 (research 11-28), already contains #69, #68, #67, #66, #65, #64, #63,
+#62, #61, #60, #59, #58, #57 and #55, so I started from it. The dev routine builds **29g** today. Today I looked at a question no
+earlier entry covered: **keys are the rarest object in training, and nothing in the training code makes up for it.** Each epoch
+shows every photo once (`DataLoader(shuffle=True)`), so keys (~100-150 Open Images photos vs ~300 bottles and ~300 shoes, before
+Alex's footage) get the fewest updates; and the composite paste (on at 0.3 in the spatial notebook) picks a crop uniformly over
+all *boxes* (`CompositePaste`: `rng.choice(self.pool)`), and Footwear photos often have two or more boxes while key photos have one,
+so pasted objects are mostly shoes. Both standard fixes are cheap and well supported: **repeat factor sampling** (RFS: photos with a
+rare object are shown a bit more often; LVIS paper, used in detectron2 and mmdetection) and **pasting rare objects more often**
+(Simple Copy-Paste reports its best rare-class result only together with RFS, +8.7 rare-class AP on LVIS; a 2025 paper, E-IRFS,
+points out that copy-paste on its own still follows the dataset's class frequencies). **One roadmap change:** new task **29m**,
+both as options (off by default), judged with the existing `detector compare` with keys as the object to watch. New-model scan:
+still no new Apache-2.0 detector (RF-DETR N-L stays the open option; YOLO26 AGPL-3.0) and no new official Depth Anything release.
+
+### Recommendations
+
+**1. Balance the rare object: repeat factor sampling + class-balanced pasting (new task 29m; small effort, low risk).**
+- What: (a) RFS. For each object c, f(c) = share of training photos that contain it; repeat factor r(c) = max(1, sqrt(t / f(c)));
+  a photo's factor is the largest r of the objects in it; each epoch a photo is used floor(r) times plus once more with chance
+  r - floor(r) (detectron2's `RepeatFactorTrainingSampler`, Apache-2.0, ~20 lines, no new library). (b) Balanced paste: the
+  composite step first picks an object class uniformly, then a random crop of that class, instead of a random box.
+- Why here: keys are the weakest object and the one Phase 2 worries about most (OWLv2 misses them; 29b, 29f, 29g all exist
+  because of it). Every other fix so far improves key *labels*; this one makes the detector *practise* keys more with the labels it
+  already has. With the expected counts (keys in ~18% of photos, bottles ~40%, shoes ~45%) and t = 0.5, key photos are shown
+  ~1.7x, bottles ~1.1x, shoes 1.05x: a mild nudge, not the heavy oversampling that over-fits small data. Capping r at 3 guards
+  against a tiny class being repeated many times (the classic failure of plain class-balanced sampling).
+- Expected gain: a few mAP points for keys (evidence is from LVIS-scale data, so the size here is a guess); little change for the
+  other two. Effort: ~40 lines + tests. Risk: low (off by default; one paired A/B decides). Cost: epochs get ~10-15% longer.
+  Licence: own code following detectron2 (Apache-2.0); torch only.
+- How to build it: see roadmap 29m.
+
+### Considered but not recommended
+- **Instance-aware RFS (IRFS 2023, E-IRFS 2025):** also count boxes, not just photos. Here that would *raise* shoes (many boxes per
+  photo), the opposite of what keys need; plain RFS is the right variant for 3 objects.
+- **Class-weighted loss / focal loss in the box head:** changes the loss for every object and interacts with the score cut-offs
+  (23m) and the 29f labeller numbers; sampling is the gentler, easier-to-judge change.
+- **Generated (diffusion) key images pasted in (X-Paste, Gen-n-Val):** big LVIS gains, but needs a generator in Colab, licence
+  checks on every model, and a quality filter; not worth it before 29m's simple version is measured.
+- **YOLO26 depth models:** fast and small, but Ultralytics is AGPL-3.0; not for commercial use without a paid licence.
+- **DepthART (6M-parameter Depth Anything):** still no licence or weights found.
+
+### For Alex to decide
+- Nothing new. Still open from earlier: hard photos in the gold set (11-26); 29h, 29i, 29j before your first real walk; RF-DETR /
+  DEIMv2 (10-16); Depth Anything V3 Small vs V2 Small (10-19); SAM 3 as a third labeller (11-07).
+
+### Sources
+- Repo: `claudeknows/detector.py` (`train_detector`, `epoch_loader`), `claudeknows/composite.py` (`crop_pool`, `CompositePaste`),
+  `notebooks/spatial_colab.ipynb` (`--composite 0.3`), ROADMAP notes of 2026-10-07 (photo counts per object).
+- detectron2 `RepeatFactorTrainingSampler` (Apache-2.0):
+  https://github.com/facebookresearch/detectron2/blob/main/detectron2/data/samplers/distributed_sampler.py
+- Gupta et al., LVIS (CVPR 2019), appendix on repeat factor sampling: https://arxiv.org/abs/1908.03195
+- Ghiasi et al., Simple Copy-Paste (CVPR 2021; copy-paste + RFS, +8.7 rare AP): https://arxiv.org/abs/2012.07177
+- E-IRFS (2025; copy-paste still follows class frequencies): https://arxiv.org/abs/2503.21893 ; IRFS (2023): https://arxiv.org/abs/2305.08069
+- Class imbalance in object detection, experimental study: https://arxiv.org/abs/2403.07113
+- AD-Det, dynamic class-balanced copy-paste (2025): https://arxiv.org/abs/2504.05601
+- X-Paste: https://arxiv.org/abs/2212.03863 ; Gen-n-Val: https://arxiv.org/abs/2506.04676
+- YOLO26 depth (Ultralytics, AGPL): https://www.ultralytics.com/blog/ultralytics-yolo26-now-supports-monocular-depth-estimation
+- Apache-2.0 detectors: https://roboflow.com/models-by-license/apache-2-0-licensed-object-detection
+- (arxiv.org was not reachable from this session; paper details are from search summaries.)
+
+## 2026-11-28
+
+**Summary.** Fourteen pull requests are open; the newest, #69 (dev 11-27, task 29f), already contains #68, #67, #66, #65, #64, #63,
+#62, #61, #60, #59, #58, #57 and #55, so I started from it. 29f is done, so the next task the dev routine builds (Mon 11-30) is **29g,
+OWLv2 "text + examples" queries**. Before it is built I checked 29g's plan line by line against the current OWLv2 code in transformers
+(`modeling_owlv2.py` on main) and against Google's own reference code for example-based OWL-ViT queries (scenic `owl_vit`,
+Apache-2.0). The transformers parts of the plan are right: `out.text_embeds` are already normalised, `out.image_embeds` is the
+(1, 60, 60, D) patch map that `class_predictor` expects after a reshape, `class_predictor` works without `query_mask`, and
+`image_guided_detection` still ignores any box (it now picks the patch with the highest objectness). **One step is weaker than the
+reference:** 29g picks the patch whose predicted box best overlaps the example box. Google's code warns that only ONE patch per object
+holds the object's embedding (DETR-style matching) and its neighbours with nearly the same box are "background"; it takes every patch
+within 80% of the best overlap and keeps the one least like the average patch. Picking plain highest-overlap would often pick a
+background vector, making "examples" mode look useless for keys when it is not. **One roadmap change:** a refinement of **29g** to
+use Google's selection rule. New-model scan: nothing new (no new Apache-2.0 detector; Depth Anything 3 Small is Apache-2.0 as noted
+on 10-19; DepthART still has no licence or weights).
+
+### Recommendations
+
+**1. Pick the example's embedding the way Google's reference code does (refines 29g; tiny effort, avoids a misleading result).**
+- What: when turning one of Alex's checked key boxes (or an Open Images train box) into an OWLv2 query, compute the raw class
+  embedding of every patch (`_, raw = model.class_predictor(image_feats)`, no query), find all patches whose predicted box overlaps
+  the example box by at least 80% of the best overlap, and keep the one with the lowest dot product with the mean of all patches.
+  Still skip examples whose best overlap is below 0.5, and log how many were between 0.5 and 0.65 (the paper's own fallback point).
+- Why here: 29g exists because OWLv2 alone decides which key boxes exist, and Alex's "yes" answers are the only checked key boxes
+  from his rooms. If the picker grabs a background vector, the averaged keys query drifts toward "table surface" and the 29g report
+  would say examples don't help, steering Alex away from the one tool aimed at keys. Google's comment in `embed_image_query`: "only
+  one embedding feature for each object is 'good' and the rest are 'background' ... it should be dissimilar to the mean embedding".
+  The OWL-ViT paper's appendix describes the same outlier rule (with a 0.65 IoU fallback in ~10% of cases).
+- Expected gain: no change in default mode (`text`, `a = 0` still reproduces today exactly); in `mix`/`examples` mode, query
+  vectors that actually describe the object, so the comparison 29g reports is fair. Effort: ~10 lines + 1 changed test. Risk: very
+  low. Licence: own code following an Apache-2.0 reference (no code copied).
+- How to build it: see roadmap 29g (the example-embedding sentence and the picker test were rewritten).
+
+### Considered but not recommended
+- **Use transformers' `image_guided_detection` / `embed_image_query`:** still box-less (highest objectness patch of the whole query
+  photo); a cluttered table photo would give the most "object-like" thing, not the keys. 29g already says not to use it.
+- **Widen 29g's cut-off sweep (0.15-0.6) for "examples" mode in case image queries score on a different scale:** plausible but I
+  found no evidence; the report will show it if scores bunch at one end.
+- **Visual-prompt detectors (DETR-ViP, ICLR 2026; VisTex-OVLM, ICCV 2025; LMP multi-modal prototypes, Feb 2026):** they support the
+  idea behind 29g (pictures beat words for rare objects; text + pictures together do best) but would mean a new labeller; not worth
+  it before 29g's simple version is measured. Licences not checked (pages not reachable from this session).
+- **New detectors / depth models:** nothing new (see summary).
+
+### For Alex to decide
+- Nothing new. Still open from earlier: hard photos in the gold set (11-26); 29h, 29i, 29j before your first real walk; RF-DETR /
+  DEIMv2 (10-16); Depth Anything V3 Small vs V2 Small (10-19); SAM 3 as a third labeller (11-07).
+
+### Sources
+- Repo: ROADMAP 29g; `claudeknows/autobox.py` (`PROMPTS`, `owl_detector`, `post_process`).
+- transformers OWLv2 (main): https://raw.githubusercontent.com/huggingface/transformers/main/src/transformers/models/owlv2/modeling_owlv2.py
+  (`Owlv2ClassPredictionHead.forward`, `class_predictor`, `embed_image_query`, `image_guided_detection`, `forward`)
+- Google scenic OWL-ViT reference (Apache-2.0), `embed_image_query` with the 0.8 x best-IoU candidates and least-similar-to-mean rule:
+  https://raw.githubusercontent.com/google-research/scenic/main/scenic/projects/owl_vit/notebooks/inference.py
+- OWL-ViT paper (Minderer et al., ECCV 2022; appendix on image-conditioned detection, IoU 0.65 fallback): https://arxiv.org/abs/2205.06230
+  (judged from search summary; arxiv mirrors were not reachable)
+- Visual Textualization for Image Prompted Object Detection (ICCV 2025): https://arxiv.org/abs/2506.23785 ; Learning Multi-Modal
+  Prototypes for Cross-Domain Few-Shot Object Detection (2026): https://arxiv.org/abs/2602.18811 (both from search summaries)
+- Depth Anything 3 Small model card (Apache-2.0): https://huggingface.co/depth-anything/da3-small ; DepthART report:
+  https://finance.sina.cn/stock/jdts/2026-10-07/detail-iniuksym4764240.d.html
+- Apache-2.0 detector list: https://roboflow.com/models-by-license/apache-2-0-licensed-object-detection
+
+## 2026-11-27
+
+**Summary.** Twelve pull requests are open; the newest, #67 (research 11-26), already contains #66, #65, #64, #63, #62, #61, #60,
+#59, #58, #57 and #55, so I started from it. The dev routine builds 29f today. New-model scan: still no new Apache-2.0 detector
+(RF-DETR Nano-Large stays the open option; YOLO26 AGPL-3.0) and no new official Depth Anything release (DA3 Nov 2025; a 6M-parameter
+distilled Depth Anything, DepthART, is reported for ACM MM 2026 but I found no licence or weights). Instead of the labelling code, today
+I read the detector **training schedule** (`detector.train_detector`, `lr_factor`) and found a gap that none of the earlier recipe work
+(23a, 23k, 23n) covers: the cosine learning-rate curve is planned for all `epochs`, and we keep the best-validation epoch, so whenever
+the best epoch comes early its weights were taken while the rate was still high (best epoch 8 of 15 = 50% of the starting rate; epoch
+5 = 80%) and never got the low-rate "settling" phase. A CVPR 2026 detection fine-tuning paper (FT-FSOD, Apache-2.0) builds its recipe
+around exactly this: lower the rate when validation stops improving instead of on a fixed timetable; and the LLM "cool-down" literature
+(Hägele et al. 2024; ICLR 2026 follow-up) shows a short final decay recovers what a full cosine run gets. **One roadmap change:** new
+task **29l**, a short optional cool-down of the kept weights, off by default and judged with the existing `detector compare`.
+
+### Recommendations
+
+**1. Cool down the kept weights when the best epoch came at a high learning rate (new task 29l; small effort, low risk, off by default).**
+- What: after training, if the best epoch ended at more than 10% of the starting rate, reload its weights and train 2 more epochs with
+  the rate falling in a straight line from that epoch's rate to 0; keep the result only if validation mAP is not lower. If the best
+  epoch was already near the end of the cosine curve, nothing happens (zero extra time).
+- Why here: early stopping (patience 4) and "keep the best epoch" are right for a small dataset, but together with a fixed-length
+  cosine they mean the weights we keep can be "mid-flight". This matters most for the learning loop: each retrain gets slightly more
+  data, the best epoch moves around, and an un-settled model scores noisier on gold, which makes the promotion gate (27) and its noise
+  floor less sharp. The fix is standard practice in another form: FT-FSOD (CVPR 2026) uses a plateau scheduler (halve the rate after 3
+  epochs without gain, then continue) for detector fine-tuning on small data; cool-down studies show a short final linear decay to 0
+  matches a full cosine schedule. A cool-down is the smallest change to our loop that gets the same effect without replacing the
+  schedule (which would change every saved noise floor).
+- Expected gain: when it triggers, typically +0.5-2 mAP points in schedule studies (not measured on our data; the paired
+  `detector compare` decides). When it does not trigger: nothing. Effort: ~40 lines + 5 tests. Risk: low; selection on validation is
+  the same kind as choosing the best epoch, and the test and gold sets are never used. Cost: about 2 epochs (~10% of a 15-epoch run) only
+  when it triggers. Licence: own code (torch `LambdaLR`).
+- How to build it: see roadmap 29l (flag `--cooldown-epochs`, default 0; resume-safe; added to the recipe only when > 0 so saved noise
+  floors stay valid; optional notebook experiment 6d behind `RUN_EXPERIMENTS`).
+
+### Considered but not recommended
+- **Replace cosine with `ReduceLROnPlateau` (factor 0.5, patience 3), as FT-FSOD does:** good, but it changes the default recipe for
+  every run and invalidates the measured noise floor; with only ~15 epochs and a noisy small validation set it may also halve too
+  early. The opt-in cool-down gets most of the benefit.
+- **Freeze the backbone first, unfreeze after the first plateau (FT-FSOD's "progressive" stage):** helps true few-shot (10-30 boxes per
+  class); we have hundreds of boxes per object and torchvision already freezes the first backbone layers (default 3 trainable).
+- **"No decay at all" (warmup-stable-only, ICLR 2026):** shown for LLM pre-training before later fine-tuning; our model is the final
+  product, so it is not the same situation.
+- **Plateau-tuned optimiser settings in the cool-down (higher Adam beta2, ICLR 2026 WSD study):** we use SGD; not applicable.
+- **New detectors / depth models:** nothing new (see summary). DepthART (6M distilled Depth Anything): no licence or weights found.
+- **torchvision 0.29 (Oct 2026):** no detection-model deprecations found that affect `fasterrcnn_mobilenet_v3_large_fpn` or the v2
+  transforms we use.
+
+### For Alex to decide
+- Nothing new. Still open from earlier: hard photos in the gold set (11-26); 29h, 29i, 29j before your first real walk; RF-DETR /
+  DEIMv2 (10-16); Depth Anything V3 Small vs V2 Small (10-19); SAM 3 as a third labeller (11-07).
+
+### Sources
+- Repo code: `claudeknows/detector.py` (`lr_factor`: warm-up then cosine to 2% over all planned steps; `train_detector`: patience 4,
+  keeps `best_state`), `claudeknows/retrain.py` (`recipe_of`), `notebooks/spatial_colab.ipynb` (`EPOCHS = 15`, `RUN_EXPERIMENTS`).
+- A Closer Look at Cross-Domain Few-Shot Object Detection: Fine-Tuning Matters and Parallel Decoder Helps (CVPR 2026; plateau-aware
+  scheduler, factor 0.5, patience 3/8, progressive unfreezing; code Apache-2.0): https://arxiv.org/abs/2603.28182 ,
+  https://openaccess.thecvf.com/content/CVPR2026/supplemental/Yu_A_Closer_Look_CVPR_2026_supplemental.pdf ,
+  https://raw.githubusercontent.com/Intellindust-AI-Lab/FT-FSOD/main/README.md (the README was read directly; paper details are from
+  search summaries, arxiv.org was not reachable from this session)
+- Scaling Laws and Compute-Optimal Training Beyond Fixed Training Durations (Hägele et al., NeurIPS 2024; cool-down matches cosine):
+  https://arxiv.org/abs/2405.18392
+- Training Dynamics of the Cooldown Stage in WSD schedules (ICLR 2026): https://iclr.cc/virtual/2026/poster/10014035
+- Pre-training without LR decay enhances fine-tuning (ICLR 2026): https://arxiv.org/abs/2603.16127
+- How to decay your learning rate (plateau-based decay): https://arxiv.org/abs/2103.12682
+- RF-DETR licences: https://cdn.jsdelivr.net/gh/roboflow/rf-detr@develop/README.md ; YOLO26 (AGPL-3.0):
+  https://playground.roboflow.com/models/ultralytics/yolo26
+- torchvision 0.29.2 listing: https://simple-repository.app.cern.ch/project/torchvision
+
+## 2026-11-26
+
+**Summary.** Eleven pull requests are open; the newest, #66 (dev 11-25, task 29e), already contains #65, #64, #63, #62, #61, #60,
+#59, #58, #57 and #55, so I started from it. 29e is done, so the next task the dev routine builds (Fri 11-27) is **29f, the labeller
+check on the gold set**. Before it is built I read 29f's plan against the gold-set code (`gold.py`, `gold_set.ipynb`, `autobox.py`)
+and found that **part of it would measure nothing**: the gold boxes ARE OWLv2's boxes. Alex's footage is boxed only by OWLv2
+(`autobox_folder`, `by="owlv2"`); frames where OWLv2 found nothing become `rejected` and are never offered as gold
+(`pick_gold_scenes` keeps only frames with boxes); and Alex clicks Yes only when every box is right and none is missing. So the gold
+set holds exactly the photos OWLv2 already got fully right. Re-running OWLv2 on them gives the same boxes, so 29f would print "OWLv2
+finds 100% of your keys, 100% right", and its OWLv2 cut-off table would say lowering the keys cut-off adds only wrong boxes (on these
+photos nothing was missing, so any extra box is wrong by construction): the opposite of the question it was meant to answer. The
+detector and "both agree" numbers are still real, but they are measured only on OWLv2-easy photos, so recall is an upper bound. A
+NeurIPS 2026 paper on detection benchmarks finds the same pattern at large scale: when test labels come from verifying proposals,
+annotators lean toward confirming them and missed objects stay missing, and scores move a lot once labels are made high-recall.
+**Two roadmap changes:** a refinement of **29f** (don't score OWLv2 against its own boxes; get OWLv2's real hit rate from Alex's
+Yes/No answers instead) and a new small task **29k** (the gold notebook records why a photo got No). Whether the gold set should also
+include hard photos (which needs drawing boxes) is a decision for Alex. New-model scan: still no new Apache-2.0 detector or Depth
+Anything release; nothing changes Alex's choices.
+
+### Recommendations
+
+**1. Measure OWLv2 honestly in the labeller check (refines 29f; small effort, stops a misleading report).**
+- The problem, in one line: a labeller scored against its own boxes always looks perfect. OWLv2 drew every gold box (Alex only said
+  yes/no), and frames it got wrong or empty never entered gold.
+- Change to 29f: do NOT print OWLv2 precision/recall or the OWLv2 cut-off table against gold boxes. Instead, an "OWLv2 on your
+  footage" block from Alex's own answers in Drive `claudeknows_models/gold_answers.json`: per object folder, photos OWLv2 got fully
+  right = Yes / (Yes + No), with the `drift.wilson` 95% range and counts (today's file maps name -> true/false; the folder comes from
+  the gold manifest for Yes photos and, for No photos, from `data/detection/own/<folder>/boxes.json` if present, else "unknown";
+  read 29k's richer format when it exists). Add the number of footage frames in those folders that OWLv2 left `rejected` (found
+  nothing at all), when `boxes.json` is available: for keys that is the "OWLv2 misses keys" number 29f was really after.
+- Keep the detector and "both agree" precision/recall on gold, but print the caveat on the block: "measured on photos OWLv2 already
+  got fully right, so real recall on your rooms is probably lower".
+- Why here: 29f exists to show whether keys are being missed. As planned, it would have shown OWLv2 at 100% and pointed Alex away
+  from a lower keys cut-off. The Yes/No answers are already saved and are an independent human judgement of OWLv2 on his rooms,
+  so the honest number costs nothing extra (no OWLv2 run needed for it).
+- Tests (CPU): a fake OWLv2 that returns exactly the gold boxes does not produce a "100%" OWLv2 line (OWLv2 is not scored against
+  gold); 6 Yes + 4 No for keys gives "6 of 10 (60%, range ...)"; old-format answers (bools) and missing folder info work; detector
+  and agreement numbers as already specified; the caveat line is present. Expected gain: no mAP change; a correct picture of where
+  self-labels are weak. Risk: none. Licence: own code.
+
+**2. Record why a gold photo got "No" (new task 29k; small notebook change, gives OWLv2's miss rate separately from its wrong boxes).**
+- What: in `gold_set.ipynb` replace the single No button with "No: a box is wrong" and "No: something has no box" (Yes unchanged;
+  if both apply, the second one). `gold.save_answer` stores `{"ok", "why": "wrong"|"missing"|null, "folder", "scene"}` per name
+  (and `load_answers` still reads old true/false entries). When candidates are offered, also save per folder how many footage frames
+  OWLv2 left `rejected`, in `gold_answers.json` under `"_rejected"`. After freezing, print per object: "OWLv2 got N of M photos fully
+  right; K had a missing object". 29f shows the same numbers.
+- Why here: "something has no box" for keys is the single most useful number for deciding whether a lower OWLv2 keys cut-off (task
+  23m allows it), the "text + examples" queries (29g) or a third labeller is worth trying. One extra button, no new library.
+- Tests (CPU, no widgets): new and old answer formats load; counts per folder and reason are right; frozen gold still contains only
+  Yes photos; `_rejected` key is ignored by everything that lists answers. Risk: very low. Licence: own code.
+
+### Considered but not recommended
+- **Offering OWLv2's lower-scored boxes (e.g. 0.1) on gold candidates so missed keys get a box to confirm:** more boxes to check means
+  more No answers (Alex needs every box right), and it is still OWLv2 choosing what can become gold; the circularity stays.
+- **Adding the current detector's boxes to gold proposals:** it would bias gold toward the model the gate is judging; no.
+- **Soft, multi-annotator gold labels (as in the NeurIPS 2026 benchmark paper):** right for big benchmarks, overkill for one person
+  and ~50 photos.
+- **New detectors / depth models:** nothing new this week (RF-DETR N-L Apache-2.0, XL/2XL under Roboflow's PML licence; YOLO26
+  AGPL-3.0; DEIM/D-FINE Apache-2.0 but older). No reason to revisit Alex's choices.
+
+### For Alex to decide
+- **Should the gold set also include the hard photos?** Today it can only hold photos OWLv2 got completely right, so it never tests
+  the model on keys OWLv2 missed: exactly the case that matters most, and the quality gate cannot see gains or losses there. The fix
+  is a one-time box-drawing step for gold "No" photos (drag a box with the mouse; about 50 photos, maybe 15-20 minutes).
+  `jupyter-bbox-widget` (BSD-3-Clause, v0.7.0 May 2026) does this in a notebook, but I could not confirm it works in Colab (it needs
+  `google.colab.output.enable_custom_widget_manager()`); a fallback is drawing in any image tool and uploading a small file. It changes
+  the "yes/no only" design, and if you have already frozen a gold set it would mean a second gold version, so it is your call.
+- Still open from earlier: 29h, 29i, 29j before your first real walk; OWLv2 "text + examples" after 29f/29g (11-20); RF-DETR / DEIMv2
+  (10-16); Depth Anything V3 Small vs V2 Small (10-19); SAM 3 as a third labeller (11-07).
+
+### Sources
+- Repo code: `claudeknows/gold.py` (`candidates`, `pick_gold_scenes` keeps only boxed, non-pending frames; `save_answer`;
+  `build_gold` manifest with `folder`), `claudeknows/autobox.py` (`autobox_folder`: OWLv2 boxes or `rejected`, `expect` = the
+  folder's object), `notebooks/gold_set.ipynb` (Yes only if every object is boxed and none missing), `claudeknows/selflabel.py`
+  (`agree`), ROADMAP 29f.
+- Object Detection Benchmarks are Incomplete: The Role of Label Errors and Annotation Uncertainty (NeurIPS 2026; high-recall
+  re-annotation changes AP a lot, rankings mostly stable; confirmation bias toward proposed labels): https://arxiv.org/pdf/2609.21822 ,
+  https://neurips.cc/virtual/2026/poster/139282 (both judged from search summaries; arxiv.org and neurips.cc were not reachable from
+  this session)
+- Pre-annotation bias in manual annotation (2023): https://arxiv.org/pdf/2306.09307
+- Noise-aware evaluation of object detectors (WACV 2025): https://openaccess.thecvf.com/content/WACV2025/papers/Llerena_Noise-Aware_Evaluation_of_Object_Detectors_WACV_2025_paper.pdf
+- jupyter-bbox-widget (BSD-3-Clause per PyPI classifier and LICENSE.txt; v0.7.0, 17 May 2026): https://pypi.org/project/jupyter-bbox-widget/ ,
+  https://github.com/gereleth/jupyter-bbox-widget
+- Colab custom widget manager: https://github.com/googlecolab/colab-cdn-widget-manager
+- RF-DETR licences: https://raw.githubusercontent.com/roboflow/rf-detr/HEAD/README.md ; Apache-2.0 detector list:
+  https://roboflow.com/models-by-license/apache-2-0-licensed-object-detection
+
+## 2026-11-25
+
+**Summary.** Nine pull requests are open; the newest, #64 (research 11-24), already contains #63, #62, #61, #60, #59, #58, #57 and
+#55, so I started from it. The dev routine builds 29e today. New-model scan: still no new Apache-2.0 detector (RF-DETR Nano-Large
+stays the open option; YOLO26 AGPL-3.0) and no new Depth Anything release (DA3, Nov 2025, is newest; its only metric model is Large);
+nothing changes Alex's choices. So today I read the walk self-labelling code against the newest `transformers` (5.24.1, read from the
+PyPI wheel) and found a real gap: **OWLv2's duplicate boxes are removed for the training photos but not for walk frames.** OWLv2
+predicts one box per image patch, so one object usually gets several overlapping boxes; transformers' text-query post-processing does
+no duplicate removal (only the image-guided version has `nms_threshold`, default 0.3, a sign duplicates are expected). `autobox`
+already runs its own `nms` (IoU 0.5) for Open Images and Alex's footage, but `selflabel.label_walk` hands raw OWLv2 boxes to `agree`.
+**Two roadmap changes:** a new task **29j** (one line of real code plus tests) and a small refinement of **29f** so the labeller check
+scores OWLv2 the way the loop uses it.
+
+### Recommendations
+
+**1. Remove OWLv2 duplicates before the two labellers are compared on walk frames (new task 29j; tiny effort, saves review places and
+training frames).**
+- What happens today: `agree` pairs each detector box with at most one OWLv2 box. A second OWLv2 box on the same object is left over
+  and becomes an "only owlv2 saw it" question. 29c links at most one box per frame into a track, so the duplicates form a parallel
+  track: roughly one extra question per object that both labellers already agreed on. Each one (a) uses one of Alex's 20 places,
+  (b) holds its frames back from training until answered (questions over the cap are never answered, so those frames stay out), and
+  (c) if Alex says "yes", adds a near-copy of a box the frame already has. It also inflates `owlv2_only` in `walkstats.json`, which
+  feeds the drift report's agreement rate (task 29), so OWLv2 looks less in agreement than it is.
+- Fix: in `selflabel.agree`, right after the OWLv2 cut-off, `owls = autobox.nms(owls)` (same label, IoU 0.5, best score kept), the
+  exact rule `autobox_folder`/`fill_missing` already use, so walk boxes and training-photo boxes are made the same way. Placing it in
+  `agree` covers the loop, the `selflabel label` command, 29f and 29g in one place. The detector needs nothing: torchvision's Faster
+  R-CNN already removes its own duplicates (per class, IoU 0.5).
+- Why here: the review batch (20 yes/no questions per walk) is Alex's scarcest resource and the main way keys get boxes in his rooms;
+  spending a share of it on duplicates of boxes that are already agreed is pure waste. Alex has no real walks yet, so fixing it now
+  means no old walk labels need redoing.
+- Expected gain: fewer wasted questions and more walk frames reaching training (exact amount unknown until a real walk; the fix is a
+  no-op when OWLv2 gives no duplicates). Effort: ~5 lines + 4 tests. Risk: very low (two genuinely different same-label objects
+  overlapping by more than 50%, e.g. a pair of shoes side by side seen at an angle, could merge; same trade-off the training photos
+  already make). Licence: own code.
+
+**2. Labeller check scores OWLv2 after the same duplicate removal (refines 29f).** If 29f scored raw OWLv2 output, every duplicate
+would count as a wrong box, OWLv2's precision would look far worse than what the loop actually uses, and the "lower keys cut-off"
+suggestion for Alex could point the wrong way. One added phrase in 29f: OWLv2 boxes pass through `autobox.nms` after the cut-off.
+
+### Considered but not recommended
+- **Class-agnostic duplicate removal (merge a "keys" and a "shoes" box on the same spot):** could hide a real labeller confusion that
+  29f should see; keep same-label only, as the training photos do.
+- **Box fusion (average duplicates instead of keeping the best, e.g. `ensemble-boxes` WBF):** slightly tighter boxes in theory, but it
+  would make walk boxes differ from training-photo boxes; not worth it before real walks show box quality is a problem.
+- **2026 self-training papers (sparse-label add-ons to source-free detector adaptation, arXiv 2606.30795; iterative pseudo-labelling
+  for few-shot detection, GiPL, arXiv 2605.29539):** the first reports only small, method-dependent gains from adding a few labelled
+  target images; the second's loop (fine-tune, label, retrain) is what tasks 26-28 already do. Nothing new to add. (arxiv.org could
+  not be opened from this sandbox, so these are judged from abstracts in search results.)
+- **MetricAnything (metric-depth pretraining, Jan 2026):** licence not stated in what I could see, no small checkpoint confirmed;
+  Depth Anything V2 Small stays.
+- **Colab runtime:** no newer runtime listing found than the ones already handled; nothing to change.
+
+### For Alex to decide
+- Nothing new. Still open from earlier: do 29h, 29i (and now 29j) before your first real walk; OWLv2 "text + examples" after
+  29f/29g (11-20); RF-DETR / DEIMv2 (10-16); Depth Anything V3 Small vs V2 Small (10-19); SAM 3 as a third labeller (11-07).
+
+### Sources
+- transformers 5.24.1 wheel from PyPI (`models/owlv2/image_processing_owlv2.py`: `post_process_object_detection` thresholds only;
+  `post_process_image_guided_detection` has `nms_threshold=0.3`; `processing_owlv2.py`): https://pypi.org/project/transformers/
+- Repo code: `claudeknows/autobox.py` (`nms`, `autobox_folder`, `fill_missing`, `owl_detector`), `claudeknows/selflabel.py`
+  (`agree`, `label_walk`, `link_tracks`), `claudeknows/loop.py` (`colab_label_fn`), ROADMAP 29c, 29f, 29g.
+- OWLv2 / OWL-ViT (one box per image patch, Minderer et al.): https://arxiv.org/abs/2306.09683
+- RF-DETR licences: https://raw.githubusercontent.com/roboflow/rf-detr/develop/README.md
+- Depth Anything 3 model table: https://github.com/ByteDance-Seed/Depth-Anything-3 ; MetricAnything: https://arxiv.org/abs/2601.22054
+- Sparse labels for source-free detector adaptation (Jun 2026): https://arxiv.org/abs/2606.30795 ; GiPL (May 2026):
+  https://www.alphaxiv.org/abs/2605.29539
+- Colab past runtime versions: https://research.google.com/colaboratory/runtime-version-faq.html
+
+## 2026-11-24
+
+**Summary.** Eight pull requests are open; the newest, #63 (dev 11-23, task 29d), already contains #62, #61, #60, #59, #58, #57 and
+#55, so I started from it. Task 29d is now done, so the next task the dev routine will build (Wed 11-25) is **29e, "phone camera"
+augmentation** (motion blur, focus blur, noise, JPEG compression on training photos). Today I checked 29e's plan line by line against
+the code in the newest torchvision wheel (0.29.2, read from PyPI) and found three things that would bite: (1) `v2.JPEG`, which 29e
+names, runs through `torchvision.io.encode_jpeg/decode_jpeg`, and **torchvision 0.29 deprecated all of its image encoders/decoders**
+("will be removed in a future release", moving to TorchCodec). The notebooks install the newest torchvision, so 29e would be built on
+a part that is on its way out. (2) `v2.GaussianNoise` takes one fixed `sigma`, not a range, so 29e's "sigma drawn from 0.01-0.03"
+cannot be written with that class as described. (3) The `v2.*` random transforms draw from torch's global generator, while
+`train_transform` keeps its own generators and saves them in checkpoints so a resumed run (PR #55) continues identically; 29e does not
+say to join that. **One roadmap change: a refinement of 29e**, no new tasks (five research tasks are still queued). New-model scan:
+no new Apache-2.0 detector or Depth Anything release this week.
+
+### Recommendations
+
+**1. Build 29e on parts that will last and that resume correctly (refines 29e; tiny effort, removes a future break and a resume gap).**
+- JPEG with OpenCV: `cv2.imencode('.jpg', cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR), [cv2.IMWRITE_JPEG_QUALITY, q])`, `cv2.imdecode`,
+  `COLOR_BGR2RGB`, back to float32 0-1. Measured here with OpenCV 5.1: ~10 ms per 960x640 photo (worst case, random noise image), a
+  pure-red image stays red (254, 0, 2). The RGB->BGR step matters because JPEG converts to brightness + colour channels assuming
+  OpenCV's channel order; skipping it would compress the wrong colours. OpenCV is already in `requirements.txt` (Apache-2.0).
+- Noise: draw `sigma` from 0.01-0.03 with the transform's own generator and call `F.gaussian_noise(img, sigma=s, clip=True)`
+  (`torchvision.transforms.v2.functional`); the per-pixel noise itself can come from torch (it is not a "choice").
+- Same for focus blur: draw sigma, call `F.gaussian_blur(img, [5, 5], [s, s])`. Motion blur stays own code (conv2d), as planned.
+- One `random.Random` for all degrade choices, seeded in `apply.reseed` (`value + 2`), saved in `get_state` and restored in
+  `set_state`. Today `get_state` returns a 2-tuple; make the third element optional so older checkpoints still resume.
+- Why here: Alex trains on free Colab, where sessions drop and runs resume from checkpoints (task 23h / PR #55). If degrade choices
+  came from torch's global generator, a resumed run would see different photo damage than the uninterrupted one, quietly breaking the
+  "same seed = same result" property the noise floor (23f) relies on. And if a future torchvision removes `encode_jpeg`, the
+  learning loop would crash in the middle of a retrain, or, with a "skip if missing" guard, silently drop the JPEG effect.
+- Expected gain: no accuracy change by itself; it keeps 29e working on future Colab installs and keeps resumed runs identical.
+  Effort: a few lines different from the current plan + 3 tests. Risk: very low. Licence: OpenCV Apache-2.0, torchvision BSD-3.
+
+### Considered but not recommended
+- **Realistic sensor noise (Poisson-Gaussian "shot noise", noise that grows with brightness; 2025-26 low-light papers report big
+  gains in the dark):** those gains are for really dark scenes and usually RAW images; Alex films indoor rooms on a phone that already
+  denoises. Plain Gaussian noise is enough as a first try; revisit only if 29e's own-footage numbers show dim rooms are the problem.
+- **Chaining effects in camera order (blur -> noise -> JPEG, as super-resolution training does) instead of one effect:** more realistic
+  but harder to judge which part helps; 29e's one-at-a-time design with a stress score is the better first experiment.
+- **Moving image decoding to TorchCodec:** the project reads photos with OpenCV/PIL, not `torchvision.io` (checked), so the
+  deprecation affects only `v2.JPEG`.
+- **Depth Anything 3 Metric-Large (Apache-2.0):** already looked at on 10-19 (too big next to the detector on a free GPU); still no
+  small metric version. DA3 Small/Base remain Alex's choice to try (see "For Alex to decide").
+- **New detectors:** nothing new under Apache-2.0 this week (RF-DETR N-L Apache-2.0, its XL/2XL under a different licence; YOLOX and
+  PP-PicoDet are older permissive options, weaker than our Faster R-CNN setup is likely to need). No reason to change Alex's choice.
+
+### For Alex to decide
+- Nothing new. Still open from earlier: 29h and 29i before your first real walk (11-21, 11-22), OWLv2 "text + examples" after
+  29f/29g (11-20), RF-DETR / DEIMv2 (10-16), Depth Anything V3 Small vs V2 Small (10-19), SAM 3 as a third labeller (11-07).
+
+### Sources
+- torchvision 0.29.2 wheel from PyPI (read `transforms/v2/_augment.py` `JPEG`, `functional/_augment.py` `jpeg_image`,
+  `_misc.py` `GaussianNoise`/`GaussianBlur`, `io/image.py` `_DEPRECATION_MSG`): https://pypi.org/project/torchvision/0.29.2/
+- torchvision 0.29.0 release notes (image decoders/encoders deprecated, TorchCodec): https://newreleases.io/project/github/pytorch/vision/release/v0.29.0
+- Repo code: `claudeknows/detector.py` (`train_transform`, `reseed`/`get_state`/`set_state`, checkpoint `transform_rng`), ROADMAP 29e.
+- Motion blur and detectors (Sayed & Brostow, CVPR 2021): https://openaccess.thecvf.com/content/CVPR2021/papers/Sayed_Improved_Handling_of_Motion_Blur_in_Online_Object_Detection_CVPR_2021_paper.pdf
+- Low-light synthetic pipeline with detection gains (2025): https://arxiv.org/abs/2504.12169 ; RAW Poisson-Gaussian augmentation for
+  pedestrian detection (2026): https://arxiv.org/abs/2605.22455
+- Depth Anything 3 model licences: https://github.com/ByteDance-Seed/Depth-Anything-3
+- RF-DETR licences by size (JetBrains, Jul 2026): https://blog.jetbrains.com/pycharm/2026/07/best-object-detection-models-for-machine-learning-in-2026/
+- YOLOX-Nano swap from AGPL YOLO11n (example of the licence issue): https://github.com/angweij1431/EIU_Licenseplatedetector/releases/tag/v0.2.0
+
+## 2026-11-23
+
+**Summary.** Six pull requests are open; the newest, #61 (research 11-22), already contains #60, #59, #58, #57 and #55, so I
+started from it. Six research tasks (29d-29i) are now waiting for the dev routine, so today I deliberately added **no new task**
+and instead checked that the waiting ones still fit together and still match the newest libraries. Library check: torch 2.15.0 /
+torchvision 0.29.2 (28 Oct), transformers 5.24.0 (21 Nov), rfdetr 1.12.1 (12 Nov, package Apache-2.0), ensemble-boxes 1.0.11,
+opencv-python-headless 5.1.0.95. In the transformers 5.24.0 OWLv2 code, `class_predictor(image_feats, query_embeds, query_mask)` and
+the outputs `class_embeds`, `pred_boxes`, `image_embeds` are unchanged, so task 29g's plan still works as written (the notebooks
+install transformers unpinned, so this matters); `post_process_grounded_object_detection` is still the name `autobox.post_process`
+looks for first. No new Apache-2.0 detector and no new Depth Anything release found (Depth Anything 3, Nov 2025, is still the newest;
+its large models are CC BY-NC). One real gap found between two waiting tasks: **29d** (save the original training photos once in
+Drive and reuse them) decides "reuse or rebuild" from the file list of Alex's footage and a few settings, but not from *how* frames
+and boxes are made. **29i** (and 29g) change exactly that. If 29d is built first (it is earlier in the list), the snapshot made before
+29i would keep being reused, so 29i's sharper own-footage frames would never reach training, with no message. **Two small
+refinements** (to 29d and 29i), no new tasks.
+
+### Recommendations
+
+**1. Snapshot "recipe" check covers how photos are made (refines 29d and 29i; tiny effort, removes a silent failure).**
+- What: in 29d's `manifest.json` `settings`, also record the frame-extraction settings (`fps`, `DETECT_SIDE`, `BLUR_THRESHOLD`; later
+  `BLUR_SIDE`, `best_of` from 29i), the OWLv2 model name (later `--owl-mode` / queries version from 29g), and a hand-bumped constant
+  `PHOTO_PIPELINE_VERSION = 1` in `loop.py`. Compare key by key; a key missing from an older manifest counts as changed, so old
+  snapshots rebuild once. The summary names the changed keys. 29i gets a step (5): bump the version and add its two settings, so the
+  first run after 29i rebuilds the snapshot.
+- Why a hand-bumped version as well as settings: settings catch the knobs we know about; a version number catches code changes that
+  have no knob (e.g. a fix to how a video is decoded). It is the same idea as a cache key in build tools and data-versioning tools
+  (DVC re-runs a stage when its parameters or code dependencies change). Hashing the source files of `frames.py`/`autobox.py` would
+  also work but rebuilds after harmless edits (comments, tests), and each rebuild costs a long Colab step (re-downloads, OWLv2 twice).
+- Why here: 29d's purpose is that every retrain sees the *same* original photos; 29i's purpose is *better* own-footage frames. Without
+  this, whichever is coded second partly cancels the other, and nothing would say so. The snapshot id already feeds `retrain.recipe_of`,
+  so a rebuild also re-measures the noise floor through the existing path (correct: the training photos really changed).
+- Expected gain: no accuracy change by itself; it makes sure 29i (and 29g if Alex turns it on) actually reach training. Effort: about
+  20 lines + 3 tests. Risk: very low (worst case one extra rebuild). Licence: own code, standard library.
+
+### Considered but not recommended
+- **New tasks today:** six research tasks are already queued (29d-29i); adding more would only lengthen the queue. Better to let the dev
+  routine catch up and let real walk results show where the next gain is.
+- **Pinning `transformers` in the notebooks:** OWLv2 parts we use are unchanged in 5.24.0 and `autobox.post_process` already handles
+  the v5 rename; pinning would also freeze security/bug fixes. Revisit only if a future release breaks the tests or a Colab run.
+- **RF-DETR 1.12 / YOLO26 / announced YOLO27:** RF-DETR Nano-Large stays the Apache-2.0 option (the biggest variant has a different
+  licence); YOLO26 is AGPL-3.0; YOLO27 is waitlist-only with no licence stated. No reason to change Alex's Faster R-CNN choice.
+- **Self-training papers (2026 IEEE T-IV "self-training with accurate labelling and class balancing"; "Look Around and Learn",
+  consensus over views):** their key ideas (repeated rounds, class balancing, agreement across views) are already in tasks 26, 29b,
+  29c; nothing new to add.
+- **Roboflow100-VL (NeurIPS 2025) few-shot benchmark:** confirms that open-vocabulary detectors need a few real examples for unusual
+  objects (supports 29g), but adds no new technique for us.
+
+### For Alex to decide
+- Nothing new. Still open from earlier: do 29i before your first real walk (11-22), 29h first (11-21), OWLv2 "text + examples" after
+  29f/29g (11-20), RF-DETR / DEIMv2 (10-16), Depth Anything V3 Small (10-19), SAM 3 as a third labeller (11-07).
+
+### Sources
+- Repo code: `claudeknows/loop.py` (`prepare_training_photos`), `frames.py` (`extract_frames`, `MAX_SIDE`, `BLUR_THRESHOLD`),
+  `autobox.py` (`post_process`), ROADMAP tasks 29d, 29g, 29i.
+- transformers 5.24.0 on PyPI (OWLv2 `modeling_owlv2.py`, `processing_owlv2.py` read from the wheel): https://pypi.org/project/transformers/5.24.0/
+- torchvision 0.29.2: https://pypi.org/project/torchvision/ ; rfdetr 1.12.1: https://pypi.org/project/rfdetr/
+- DVC: stages re-run when params or dependencies change: https://dvc.org/doc/user-guide/pipelines/defining-pipelines
+- Depth Anything 3 README (latest release, Nov 2025; model licences): https://raw.githubusercontent.com/ByteDance-Seed/Depth-Anything-3/main/README.md
+- YOLO26 (AGPL-3.0): https://learnopencv.com/yolov26-real-time-deployment/ ; Ultralytics roadmap (YOLO27): https://www.ultralytics.com/roadmap
+- RF-DETR variant licences (HN, Roboflow co-founder): https://hn-clone-remix.netlify.app/item/48639165
+- Self-training with accurate labelling and class balancing (IEEE T-IV, Jan 2026): https://trid.trb.org/View/2685920
+- Look Around and Learn: https://arxiv.org/pdf/2302.03566
+- Roboflow100-VL: https://arxiv.org/abs/2505.20612
+
+## 2026-11-22
+
+**Summary.** Five pull requests are open; the newest, #60 (research 11-21), already contains #59, #58, #57 and #55, so I started
+from it. Searches for new models turned up nothing that changes the plan (no new Apache-2.0 detector or Depth Anything release
+since 11-21; RF-DETR Nano-Large is still the open option, YOLO26 is still AGPL). So today I read the code that turns Alex's walk
+videos into training photos, and found a real gap: **walk frames are saved at only 256 px on the long side**, while every other
+detector photo (Open Images, Alex's own footage) is kept at 960 px. `loop.run_loop` calls `walks.import_walks` with its default
+`max_side=frames.MAX_SIDE` = 256, the old size from the classifier days (task 14). Those small frames are then labelled by OWLv2
+(which works on a 960x960 input, so they are blown up about 3.75x) and by the detector (640x960), and the agreed boxes are mixed into
+retraining as up to 30% of the data. A key 2 m away that is 30 px wide in the real video is about 8 px wide in a 256 px frame: OWLv2
+and the detector will mostly miss it, and keys are already the weakest object. Second, the blur filter uses one fixed number
+(`BLUR_THRESHOLD = 60`) but its score depends strongly on the saved size: on a test texture I measured the same mild blur scoring 38
+at 960 px but 1,425 at 256 px, so own-footage frames (960 px) are filtered very strictly and walk frames (256 px) hardly at all.
+**One roadmap change:** new task 29i, "walk frames at detection size, blur check that means the same at any size, and the sharpest
+frame in each half-second". As far as PROGRESS.md shows, no real walk has been processed yet, so fixing this before the first walk
+means no old frames need redoing.
+
+### Recommendations
+
+**1. Walk frames at detection size + size-independent blur check + sharpest frame per window (new task 29i; small effort, low risk).**
+- What, part 1 (size): import walks at `DETECT_SIDE` (960) like all other detection photos. Move the constant into `frames.py` and
+  re-export it from `detection_data.py` (avoids a circular import); `import_walks(..., max_side=DETECT_SIDE)`; `walks` CLI gets
+  `--max-side`. Never upscale a smaller video (today's `shrink` already does this).
+- Part 2 (blur check): `blur_score` scores a copy shrunk to `BLUR_SIDE = 256` (`cv2.INTER_AREA`), whatever size the frame is saved
+  at, so `BLUR_THRESHOLD = 60` keeps the meaning it was tuned for in task 14. Measured here (OpenCV 5.1, a smoothed-noise texture,
+  Gaussian blur sigma in 960-px pixels): sharp 813 at 960 vs 4,232 at 256; sigma 1.5: 38 vs 1,425; sigma 3: 3.8 vs 233. The
+  variance of the Laplacian measures fine detail per pixel, and shrinking packs more detail into each pixel. PyImageSearch and a
+  3-D scene-graph paper both note the threshold is scene- and setup-dependent; scoring at one fixed size removes the size part.
+  Side effect: own footage (stored at 960) will be judged less strictly than today; part 3 keeps it sharp.
+- Part 3 (sharpest frame per window): decode at 3x the wanted rate (ffmpeg `fps=6`, OpenCV step / 3) and keep the frame with the best
+  `blur_score` in each group of 3 consecutive frames (one per 0.5 s at 2 fps), then apply the threshold. Same number of frames, far
+  fewer blurry ones: a walking phone produces bursts of motion blur that last a fraction of a second, so a neighbour 1/6 s away is
+  often sharp. This is what photogrammetry / 3-D capture tools do (cansik `sharp-frame-extractor`: sharpest frame per time window;
+  `sharp-frames-python` "batched" mode). `extract_frames(..., best_of=3)`; `best_of=1` = today's sampling. Applies to walks and to
+  Alex's own footage (`import_own`). Decoding 3x more frames costs a few extra seconds per minute of video.
+- Older walks: if any walk was imported before the fix, leave its frames alone (labels and Alex's answers point to those files) and
+  say once in the summary "walk X: frames stored at 256 px (imported before 2026-11-22)", found from the first frame's size.
+- Tests (CPU, tiny OpenCV-made videos): walk frames have long side 960 for a bigger video and are not upscaled for a smaller one;
+  `blur_score(img)` and `blur_score(shrink(img, 256))` agree within 10%; a video where every 3rd frame is sharp and the others
+  blurred keeps only sharp frames with `best_of=3`, with the same frame count as `best_of=1`; `best_of=1` gives today's frames; the
+  manifest still processes each walk once.
+- Why here: phase 2's whole point is learning from walks. With 256 px frames the walk data is the lowest-quality part of every
+  retrain, it is least useful for exactly the small, far objects (keys) that walks are meant to teach, and Alex's yes/no view (480 px)
+  shows him a blown-up 256 px photo, which makes his answers harder too. Small-object detection depends heavily on pixels on the
+  object (the SAHI paper in our 10-22 sources, and our own tiles/zoom work 23g/23j, exist for this reason); keeping 4x fewer pixels
+  in the frames throws that away before any model sees them.
+- Expected gain: not measurable until real walks exist, but it removes a 3.75x resolution gap between walk frames and everything
+  else, for both labellers and for training. Risk: low. Drive space: ~150-250 KB per frame instead of ~20 KB, so ~40-60 MB per
+  walk of ~240 frames; fine on a free 15 GB Drive for many walks. Licence: own code; OpenCV (Apache-2.0), ffmpeg already used.
+
+### Considered but not recommended
+- **Adaptive blur threshold (moving average of scores, as in the 3-D scene-graph paper):** handles plain walls that look "blurry",
+  but part 3 already keeps the best frame nearby; add only if walk summaries show many frames dropped as blurry.
+- **Storing walk frames at full phone resolution (1080-4K):** the detector trains at 640x960 and OWLv2 at 960; bigger files would
+  only cost Drive space (960 px is also enough for the 1.7x tiles of 23g).
+- **DepthART (~6M-parameter Depth Anything variant, ACM MM 2026):** interesting for a robot later, but no official weights or licence
+  found; V2 Small stays.
+- **SAS-Det / DAT self-training for open-vocabulary detectors (2023, May 2026):** they fine-tune the open-vocabulary model itself; we
+  deliberately keep OWLv2 fixed as an independent labeller.
+- **New detectors:** nothing new under Apache-2.0; torchvision 0.29.x (Oct 2026) shows no detection-model changes found.
+
+### For Alex to decide
+- Whether 29i should be done **before your first real walk** (and so before 29d-29h). It is small, and every walk imported before it
+  keeps its 256 px frames for good (each walk is imported only once). If you want that, add a line to "Notes from Alex", e.g.
+  "do 29i first". By the rules I placed it after 29h. Still open from earlier: 29h first (11-21), OWLv2 "text + examples" after
+  29f/29g (11-20), RF-DETR / DEIMv2 (10-16), Depth Anything V3 Small (10-19), SAM 3 as a third labeller (11-07).
+
+### Sources
+- Repo code: `claudeknows/loop.py` (`run_loop` -> `import_walks(walks_src, frames_dir)`), `walks.py` (`max_side=MAX_SIDE`),
+  `frames.py` (`MAX_SIDE = 256`, `BLUR_THRESHOLD = 60`), `detection_data.py` (`DETECT_SIDE = 960`).
+- OWLv2 preprocessor (960x960 input): https://huggingface.co/google/owlv2-base-patch16/blob/main/preprocessor_config.json
+- Blur detection with OpenCV, threshold is domain dependent: https://pyimagesearch.com/2015/09/07/blur-detection-with-opencv/
+- 3-D Scene Graph (fixed Laplacian threshold flags low-texture frames; adaptive threshold): https://arxiv.org/pdf/1908.04929
+- sharp-frame-extractor (sharpest frame per time window): https://awesome.ecosyste.ms/projects/github.com%2Fcansik%2Fsharp-frame-extractor
+- sharp-frames-python (batched sharpest-frame selection): https://github.com/reflct/sharp-frames-python
+- Filtering video frames by sharpness for photogrammetry: https://ryanfb.github.io/etc/2015/01/22/filtering_video_frames_by_sharpness_for_photogrammetry.html
+- RF-DETR licences (Nano-Large Apache-2.0): https://raw.githubusercontent.com/roboflow/rf-detr/HEAD/README.md
+- DepthART write-up (ACM MM 2026): https://finance.sina.cn/stock/jdts/2026-10-07/detail-iniuksym4764240.d.html
+- Taming Self-Training for Open-Vocabulary Detection (SAS-Det): https://arxiv.org/html/2308.06412v3 ; DAT: https://arxiv.org/pdf/2605.03642
+
+## 2026-11-21
+
+**Summary.** Four pull requests are open: #59 (dev, task 29c), which already contains #55, #57 and #58, so I started from #59.
+Next to be coded are tasks 29d-29g. Today I went back to the one real problem from Alex's own runs: on 11-18 training crashed in its
+first seconds, yet the notebook carried on and only the *save* step complained ("No such file: detector.pt"). The dev fix (11-19)
+repaired the resume file and added a "does detector.pt exist?" check after training. I checked why this happened at all, in the
+source code of the tools: in Colab, a `!command` line that fails only stores its exit code in a hidden variable (`_exit_code`) and
+never raises an error (colabtools `_system_commands._system_compat`; same in IPython 9.8 `system_piped`), so "Run all" happily runs
+every later cell. The spatial notebook still has 10 such `!python -m claudeknows ...` steps without a check (download, import from
+Drive, OWLv2 auto-boxing and fill-in, contact sheets, summary, report, the composite A/B run, the distance check), the gold-set
+notebook 2 more (import, auto-boxing), plus `!pip install` and `!git` in all three notebooks. A failed fill-in or report step today goes unnoticed and later cells show results from stale or
+half-made files. **One roadmap change:** new task 29h, "every notebook step stops Run all with a plain message when it fails". It is
+not a model-training technique, but it protects every training run Alex starts and costs about an hour of dev time. Nothing new on
+models: no new Apache-2.0 detector or depth release found since 11-20 (Depth Anything 3 from Nov 2025 is still the newest; already
+discussed 10-19). The Colab free tier is unchanged in 2026 (Colab moved into Google AI plans on 22 Sep 2026, a paid perk only; free
+T4 still has no guarantee and a ~90-minute idle disconnect, which task 23n's resume already covers). rfdetr.roboflow.com was not
+reachable from this session.
+
+### Recommendations
+
+**1. Notebook steps that fail stop "Run all" (new task 29h; small effort, very low risk).**
+- What: one tiny helper, defined in the first code cell of `spatial_colab.ipynb`, `learning_loop.ipynb`, `gold_set.ipynb` (and
+  `try_spatial.ipynb` if it has `!` steps), used instead of bare `!` lines:
+  ```python
+  def step(cmd, what):
+      get_ipython().system(cmd)
+      code = get_ipython().user_ns.get("_exit_code", 0)
+      if code != 0:
+          raise SystemExit(f"Step '{what}' failed (exit code {code}), so the notebook stopped here. "
+                           "The lines just above say why. Fix or retry, then Runtime -> Run all again.")
+  ```
+  `get_ipython().system` is exactly what `!` calls, so output still streams live into the cell (progress bars too); the only change is
+  the check. Build `cmd` as a plain Python f-string with `shlex.quote()` around paths (e.g. `DRIVE_DIR`, `folder`, `out`) instead of
+  `$VAR` expansion, and keep `{` `}` out of the final string (Colab runs `var_expand` on it).
+- Where: every `!python -m claudeknows ...`, `!pip install ...`, `!git clone/fetch` line; inside the contact-sheet `for` loop too.
+  Leave purely informational lines (`!git log -1`, `!ffmpeg -version | head -1`) as `!`. Keep the existing "detector.pt missing"
+  message after training (it adds the resume hint); it now becomes a second safety net. For the optional composite A/B cell, a failure
+  should stop only that comparison, not lose the main model: it runs after `detector.pt` is saved to Drive, so stopping there is fine.
+- Tests (CPU, no Colab): a test reads every notebook JSON and fails if any code line starts with `!python`, `!pip` or `!git clone`/
+  `!git fetch` (allow-list `!git log`, `!ffmpeg -version`); a test executes the helper's source with a fake `get_ipython()` whose
+  `system()` sets `_exit_code` to 0 / 2 and checks that 0 passes and 2 raises `SystemExit` with the step name in the message.
+- Why here: Alex runs the notebooks with one "Run all" and is new to this; the only crash he has hit so far looked like a different
+  problem because of exactly this behaviour. Phase 2 makes it more important: the loop notebook will soon be the routine thing he
+  runs, and a silent failure there could, for example, leave old auto-labels in place while later cells report as if all is well.
+- Expected gain: no accuracy gain; it removes a whole class of confusing "it says done but nothing changed" runs and wasted GPU time.
+  Risk: very low (if a command that used to "fail harmlessly" now stops the notebook, that is a real bug surfacing). Licence: own
+  code; IPython (BSD-3) and colabtools (Apache-2.0) behaviour only.
+- Alternative considered: Colab's `%shell` line magic raises `CalledProcessError` on failure, but the message is a raw traceback and
+  it is Colab-only; `%%bash` (IPython raises by default) splits Python and shell into separate cells. The helper is clearer.
+
+### Considered but not recommended
+- **Running each step with `subprocess.run(..., check=True)`:** in a notebook, a child process's output is not shown in the cell unless
+  captured and re-printed line by line (progress bars break); `get_ipython().system` keeps Colab's live output.
+- **Switching notebooks to Python-function calls everywhere (no shell steps):** the learning-loop notebook already does this; for the
+  spatial notebook it is a bigger rewrite and loses the clean command-line logs. Not worth it now.
+- **Paid Colab (Google AI plans, Sep 2026) for steadier GPUs:** a cost decision, not needed; resume (23n) handles disconnects.
+- **New detectors / depth:** nothing new under Apache-2.0 found since 11-20; Depth Anything 3 (Nov 2025) still the newest.
+
+### For Alex to decide
+- Whether 29h should jump the queue and be done before 29d-29g: it is small and protects every run. By the rules it goes after the
+  current phase-2 tasks; tell the dev routine in "Notes from Alex" if you want it first. Still open from earlier: switching OWLv2 to
+  "text + examples" after 29f/29g (11-20), RF-DETR / DEIMv2 (10-16), Depth Anything V3 Small (10-19), SAM 3 as a third labeller
+  (11-07), fresh gold photos when the wear warning appears (11-13).
+
+### Sources
+- Google colabtools, `_system_commands.py` (`!` stores `_exit_code`, never raises; `%shell` calls `check_returncode()`): https://github.com/googlecolab/colabtools/blob/main/google/colab/_system_commands.py
+- IPython 9.8.0 source (`interactiveshell.py` `system_piped`/`system_raw` set `_exit_code`; `magics/script.py` `%%bash` raises `CalledProcessError` unless `--no-raise-error`): https://github.com/ipython/ipython/blob/main/IPython/core/interactiveshell.py , https://github.com/ipython/ipython/blob/main/IPython/core/magics/script.py
+- IPython issue on inconsistent `_exit_code`: https://www.github.com/ipython/ipython/issues/9149
+- Colab moves into Google AI plans (22 Sep 2026): https://developers.googleblog.com/colab-is-now-part-of-your-google-ai-plan/
+- Colab FAQ (free-tier dynamic limits, no guaranteed GPU): https://research.google.com/colaboratory/intl/en-GB/faq.html
+- Depth Anything 3 (latest family release, Nov 2025): https://arxiv.org/abs/2511.10647v1
+
+## 2026-11-20
+
+**Summary.** Two pull requests are open: #57 (research 11-19, which already includes `main` and the new gold-set notebook) and #55
+("survive a broken resume file", a dev branch). I started from #57, the newest; #55 is separate and not included here. Next to be coded
+are tasks 29c-29f. Yesterday's task 29f will, for the first time, measure how well OWLv2 finds each object on Alex's checked photos. Today
+I looked at the obvious follow-up: **if OWLv2 turns out weak on keys (likely), what is the cheapest way to make it better without
+training it?** OWLv2 is the gatekeeper for keys: every keys training photo is boxed by it (Open Images has no key boxes), and it is
+one of the two labellers that must agree before a walk frame becomes training data. Today it is asked with one short sentence per
+object (`autobox.PROMPTS`, e.g. "a bunch of keys"). OWLv2 can also be asked with **example pictures**: give it a few boxed examples of
+the object, turn each into the same kind of "what this object looks like" vector the text sentence produces, and average them. The
+original OWL-ViT paper reports this one-example ("image-conditioned") mode at 41.8 AP50 on COCO classes it was never trained on, against
+26.0 for the previous best method, rising to 46.8 with 10 examples averaged; Prova (AAAI 2025) found that mixing text and picture
+"prototypes" beats text alone by 3-6 AP. In this project the examples would be the boxes Alex has already said "yes" to in review
+batches (stored as `by="alex"`), plus Open Images human boxes for bottles and shoes, so OWLv2 learns what *his* keys look like in
+*his* rooms, at the cost of one extra matrix multiply per photo. I checked the `transformers` 5.23 source: the built-in
+`image_guided_detection` picks the example box automatically (the "most object-like" box in the example photo, not the one a person
+boxed), which is known to work poorly, so the task spells out the right way using the model's own `class_predictor` and
+`box_predictor`. **One roadmap change:** new task 29g, an optional "text + examples" OWLv2 mode, off by default; switching it on is
+Alex's decision once 29f shows the numbers. Nothing new on detectors: RF-DETR 1.12.0 (5 Nov 2026) only adds export metadata.
+arxiv.org, huggingface.co and mdpi.com were not reachable from this session, so paper details come from search summaries
+(provisional); the `transformers` details come from reading the installed-package source directly.
+
+### Recommendations
+
+**1. Example-boosted OWLv2 queries: "text + examples" mode (new task 29g; small-medium effort, low risk because it is off by default).**
+- What: for each object build ONE query vector `q = normalise((1 - a) * normalise(t) + a * normalise(v))`, where `t` is today's
+  text embedding (from `PROMPTS`) and `v` is the mean of the normalised embeddings of up to 20 boxed example crops of that object.
+  `a = 0` is exactly today's behaviour; try `a = 0.5` (mix) and `a = 1.0` (examples only). OWL-ViT averages example embeddings
+  the same way; Prova mixes text and picture prototypes.
+- How (verified against the `transformers` 5.23 OWLv2 source):
+  - Example embedding: run the usual forward pass on the example photo (`model(**processor(text=..., images=...))`). The output has
+    `class_embeds` (one already-normalised vector per image patch) and `pred_boxes` (one box per patch, centre-x/centre-y/w/h as
+    fractions of the padded square). Convert the example's box (fractions of the photo) to the padded square (`x * w / side`,
+    `y * h / side`, `side = max(w, h)`, as `owl_detector` already does in reverse), pick the patch whose `pred_boxes` box has the
+    highest IoU with it, and use that patch's `class_embeds`. Skip the example if the best IoU is below 0.5 (say how many were skipped).
+    Do NOT use `model.image_guided_detection`: it ignores the given box and takes the most "object-like" box in the example photo.
+  - Detection with `q`: after today's forward pass, `feats = out.image_embeds.reshape(1, -1, D)`;
+    `logits, _ = model.class_predictor(feats, query_embeds=Q[None])` (Q = the three query vectors, one per object);
+    `scores = sigmoid(logits)`; boxes = the same `out.pred_boxes`; then the same per-object cut-off and NMS as now. One extra small
+    matrix multiply per photo; no new model download.
+  - Where the examples come from (never gold, never test): `by="alex"` boxes from answered review questions (the only human key
+    boxes that exist outside the gold set), plus `by="openimages"` human boxes from the TRAIN split for bottles and shoes. Reject any
+    photo where `gold.is_gold` is true. Pick up to 20 per object, seeded; under 3 examples for an object, that object stays text-only
+    and the summary says so.
+  - Freeze it: save the three vectors with the list of example files, their hashes, `a` and the OWLv2 model name to Drive
+    `claudeknows_models/owl_queries.pt`; reuse it every run. Rebuild only while an object has fewer than 20 examples and new `alex`
+    boxes exist, and print "OWLv2 queries version N (keys: 7 examples)" in the loop summary, so a change of labeller is always
+    visible and never silent. Add the query version to 29f's cache key so the labeller check re-runs when the queries change.
+  - Flag `--owl-mode text|mix|examples` (default `text`) on `autobox` and in the loop notebook.
+- How to decide (report only, like 29f): score changes, so a fixed cut-off of 0.3 does not mean the same thing in each mode. Compare
+  modes by precision and recall at several cut-offs (0.15-0.6): for bottles and shoes on held-out Open Images VALIDATION photos with
+  human boxes (not gold); for keys only in the 29f gold table, where 29f simply gets one row per mode. The loop never switches mode
+  or cut-off by itself (that would tune on gold); if "mix" finds clearly more keys at similar precision, the summary says so as a
+  suggestion for Alex.
+- Tests (CPU, fake model objects returning fixed tensors): `a = 0` gives exactly today's boxes and scores; the example picker chooses
+  the patch whose box matches the given box, not the highest-scoring one; best IoU < 0.5 -> skipped; a gold photo is never used as
+  an example; fewer than 3 examples -> that object stays text-only; same inputs and seed -> same vectors; saved file reloads to
+  identical vectors and is not rebuilt when nothing new exists.
+- Why here: keys are the weakest object and OWLv2 decides which key boxes exist at all. Alex's "yes" answers are the only checked
+  key boxes in his rooms; today they only become training data for the detector. Feeding a few of them back to OWLv2 as examples
+  helps it on the next walk too, so each answer is worth more. It needs no training, no new model and costs nothing at run time.
+- Risks: examples taken only from review batches are "hard" cases (that is fine for a prototype), and a wrong "yes" from Alex would
+  pull the query toward the wrong thing (capped by averaging up to 20). Self-reinforcement is limited because only human-confirmed
+  boxes are used, never OWLv2's own boxes.
+- Licence: own code; OWLv2 weights and `transformers` Apache-2.0 as now. Expected gain: unknown for keys until 29f measures it; the
+  literature suggests a clear gain for classes that text describes badly (keys: "a bunch of keys" vs. a single car key on a table).
+
+### Considered but not recommended
+- **Text prompt ensembles only (several sentences per object, e.g. "a key", "a car key", "keys on a keyring", averaged):** OWL-ViT
+  averages 7 templates, but a 2026 aerial benchmark (arXiv 2601.22164) found synonym expansion and prefixes gave no meaningful gain;
+  examples carry information text cannot. Could be added as `PROMPTS` lists later at no cost if 29f shows text is the weak part.
+- **Fine-tuning OWLv2 on the confirmed boxes:** 100M+ parameters, few confirmed boxes, and it would make the two labellers less
+  independent; the query-only change keeps OWLv2 frozen.
+- **VisTex-OVLM (ICCV 2025; examples turned into text tokens):** stronger few-shot results, but needs training extra blocks and
+  was shown on GLIP / Grounding DINO, not OWLv2.
+- **Using OWLv2's own confident boxes as examples:** circular (it would confirm what it already sees); only human-checked boxes.
+- **New detectors / depth:** RF-DETR 1.12.0 (5 Nov 2026) adds export metadata only; nothing else new under Apache-2.0.
+
+### For Alex to decide
+- Not now, but later: when 29f and 29g have run, whether to switch OWLv2 from text-only to "text + examples" (the summary will
+  show the keys numbers side by side). Still open from earlier: RF-DETR / DEIMv2 (10-16), Depth Anything V3 Small vs V2 Small
+  (10-19), SAM 3 as an optional third labeller (11-07), fresh gold photos when the wear warning appears (11-13), a lower OWLv2 keys
+  cut-off if 29f suggests it (11-19).
+
+### Sources
+- OWL-ViT, Simple Open-Vocabulary Object Detection (ECCV 2022; one-shot image-conditioned 41.8 AP50 vs 26.0, 10 examples 46.8, example embeddings averaged): https://arxiv.org/pdf/2205.06230 , https://www.ecva.net/papers/eccv_2022/papers_ECCV/papers/136700714.pdf
+- OWL-ViT prompt templates (7 CLIP prompts averaged per class): https://arxiv.org/pdf/2306.09683v3.pdf
+- Prova, Comprehensive Multi-Modal Prototypes (AAAI 2025; text + visual prototypes, +2.9 to +6.2 AP): https://arxiv.org/abs/2412.17800 , https://ojs.aaai.org/index.php/AAAI/article/view/32232
+- VisTex-OVLM, Visual Textualization for Image Prompted Object Detection (ICCV 2025): https://arxiv.org/html/2506.23785v1 , https://iccv.thecvf.com/virtual/2025/poster/1605
+- OWLv2 visual-prompt query selection demo (default HF choice often underperforms): https://vvmnnnkv-owlv2-visual-prompt.hf.space/
+- Open-vocabulary detectors on aerial images (prompt engineering gave no meaningful gain): https://arxiv.org/pdf/2601.22164
+- Eyewear auto-labelling with zero-shot detectors (prompt testing and threshold calibration needed): https://mdpi.com/2079-9292/13/23/4763
+- SAM 3 (ICLR 2026; OWLv2 as strongest open baseline): https://arxiv.org/pdf/2511.16719
+- `transformers` OWLv2 source (5.23.0; `class_predictor`, `box_predictor`, `embed_image_query` picks the highest-objectness box): https://github.com/huggingface/transformers/blob/main/src/transformers/models/owlv2/modeling_owlv2.py
+- RF-DETR changelog (1.12.0, 5 Nov 2026): https://rfdetr.roboflow.com/develop/changelog/
+
+## 2026-11-19
+
+**Summary.** One pull request is open: #55 ("survive a broken resume file"). It was branched before #56 (the new gold-set notebook)
+was merged into `main`, so I started from #55 and merged `main` into it; this branch has both. Next to be coded are tasks 29c, 29d
+and 29e. What changed this week: **Alex now has a way to build the gold set** (the `gold_set.ipynb` notebook from #56). That means
+there will soon be a small set of photos whose boxes a person has checked, and today I looked at what else that set can tell us
+beyond the promote/keep decision. The whole loop rests on one rule: a walk frame becomes training data only when the current detector
+and OWLv2 agree. Nobody has measured how good the two labellers are on Alex's own rooms. The spot checks from task 29 measure only one
+thing (how often *accepted* boxes are wrong), need about 7 walks before they say anything, and cannot show the other failure: real
+objects that **neither** labeller finds, or that only one finds, so they never become training data. For keys, the weakest object,
+that is the likely problem. Papers on self-training for detection keep finding the same two things: precision and recall of
+pseudo-labels pull against each other as the cut-off moves, and they differ a lot between classes (HyperMODEST 2023; LEOD, CVPR 2024),
+so they should be measured per class on checked labels. The gold set can do that today at almost no cost (one OWLv2 pass over ~50
+photos). **One roadmap change:** new task 29f, a "labeller check" on the gold set, report only. I also looked at Qwen3-VL (Apache-2.0)
+as a stronger labeller for keys, and at Video Depth Anything Small; neither is worth adding now (below). Nothing new on detectors:
+RF-DETR's latest release is still 1.11.2 (3 Oct 2026). Several sites (voxel51.com, blog.roboflow.com, arxiv.org) were not reachable
+from this session, so some details come from search summaries (provisional).
+
+### Recommendations
+
+**1. Labeller check on the gold set: how good are OWLv2, the detector and the "both agree" rule, per object (new task 29f; small effort, low risk).**
+- What: a function `labeller_check(gold_samples, det, owl)` (in `drift.py`, reusing `autobox.iou` and `drift.wilson`) that runs, on
+  every gold photo, (a) OWLv2 at its cut-offs (`autobox.THRESHOLD`), (b) the current detector at its per-object cut-offs (task 23m),
+  and (c) the agreement rule from `selflabel.agree` (same label, IoU >= 0.5, both above cut-off; mean box). Each is matched to the
+  gold boxes (same label, IoU >= 0.5, each gold box matched at most once, highest score first). Per object it reports:
+  - **precision** (of the boxes it proposed, how many are real) and **recall** (of the real boxes, how many it found), each with
+    the Wilson 95% range (`drift.wilson`), and the box counts;
+  - for OWLv2 only: the same two numbers at cut-offs 0.15 / 0.2 / 0.25 / 0.3 / 0.4 / 0.5, as a small table (this shows whether
+    lowering the keys cut-off, as task 23m allows, would find more keys without many false boxes).
+  The steadiness rule is left out (gold photos are single frames); say so in the report: "before the steadiness check".
+- Where it shows: one block in `drift_report.txt` and the loop summary, e.g. "keys: agreed boxes are right 18 of 19 (95%, range
+  75-99%) and find 19 of 31 real keys (61%, range 44-76%); OWLv2 alone finds 24 of 31 at 0.3". Under 10 gold boxes of an object
+  print "too few gold boxes for <object>" instead of numbers.
+- When it runs: in the learning-loop notebook after labelling, only when the gold set's hash or the detector version changed
+  since the last check (store the results in Drive `claudeknows_models/labeller_check.json` with both ids), so normal runs cost
+  nothing. One OWLv2 pass over ~50 photos is about a minute on a T4.
+- **Report only.** It must never change a cut-off, the agreement rule or the gate by itself. Choosing labeller settings by their gold
+  score would make the gold set a tuning set, and the gate's "better on gold" would then be less honest. If the numbers argue for a
+  change (say, OWLv2 keys cut-off 0.2), that is a decision for Alex, written in the summary as a plain suggestion.
+- Why here: the loop's safety rests on "two labellers agree, so the label is probably right". This turns "probably" into a number per
+  object, right away instead of after ~7 walks, and it adds the missing half (recall): if agreed boxes find only, say, a third of the
+  real keys, the loop will keep learning shoes and bottles however good its precision is, and 29b/29c can only partly fix that.
+  It also gives a fair baseline for any future third labeller (SAM 3, LLMDet, Qwen3-VL): run the same check and compare.
+- Tests (CPU, fake detector/OWLv2 functions returning fixed boxes): a perfect labeller gives precision = recall = 1; a labeller that
+  adds one wrong box per photo halves precision and keeps recall; a box with the wrong label counts as wrong; one gold box matched
+  by two proposals counts once; agreement needs both; under 10 gold boxes -> "too few"; a second run with the same gold hash and
+  detector version does not call the labellers again; nothing in `THRESHOLD`, the cut-offs or the gate changes.
+- Licence: own code; OWLv2 Apache-2.0 as now. Expected gain: no direct mAP change; it shows where the self-labels are weak (most
+  likely keys recall), so later choices are made on evidence instead of guesses.
+
+### Considered but not recommended
+- **Qwen3-VL-2B/4B as a labeller for keys (Apache-2.0, released Oct 2025; returns boxes as JSON, 0-1000 coordinates):** may well
+  find keys better than OWLv2, and 2B runs on a free T4. But it gives no calibrated confidence score per box, which the agreement
+  rule, the review ordering and the cut-offs all depend on; and its detection quality on small objects is not documented. Once 29f
+  exists, it can be scored the same way; revisit then.
+- **Weighting self-labelled boxes lower in the loss (soft pseudo-label weights, e.g. DeSimPL 2025, SCMT 2022):** the evidence is
+  mixed (DeSimPL found weighting the class loss hurt; only the box loss helped), torchvision's Faster R-CNN has no per-image loss
+  weights without rewriting its loss code, and the 30% cap plus two-labeller agreement already limit damage. Revisit if 29f or the
+  spot checks show many wrong agreed boxes.
+- **Video Depth Anything Small (Apache-2.0) for steadier distances on walks:** the official metric (metres) version is built on the
+  Large model (CC-BY-NC, not usable commercially); a "Metric Small" repo exists but its terms are only a metadata tag. Distance is not
+  a bottleneck now.
+- **New detectors:** nothing new; RF-DETR 1.11.2 (Oct 2026) is still the latest found.
+
+### For Alex to decide
+- Nothing new today. Still open: RF-DETR / DEIMv2 vs the current detector (10-16), Depth Anything V3 Small vs V2 Small (10-19), SAM 3
+  as an optional third labeller (11-07), fresh gold photos when the wear warning appears (11-13). Once 29f has run, it may suggest a
+  lower OWLv2 cut-off for keys; that would be your call.
+
+### Sources
+- HyperMODEST, confidence filtering trades recall for precision in self-training (2023): https://arxiv.org/pdf/2304.14446
+- LEOD: Label-Efficient Object Detection (CVPR 2024; pseudo-label precision/recall per class over rounds): https://arxiv.org/pdf/2311.17286 , https://openaccess.thecvf.com/content/CVPR2024/supplemental/Wu_LEOD_Label-Efficient_Object_CVPR_2024_supplemental.pdf
+- Adaptive Class-Rebalancing Self-Training for detection: https://arxiv.org/pdf/2107.05031
+- Zero-shot auto-labelling study (Voxel51; best thresholds ~0.2-0.5, vendor material, page not reachable here): https://voxel51.com/blog/zero-shot-auto-labeling-rivals-human-performance
+- DeSimPL, soft pseudo-label weights for domain-adaptive detection (2025): https://www.themoonlight.io/review/de-simplifying-pseudo-labels-to-enhancing-domain-adaptive-object-detection
+- SCMT, confidence-weighted pseudo-labels (IJCAI 2022): https://www.ijcai.org/proceedings/2022/0207.pdf
+- Qwen3-VL (Apache-2.0, 2B released 21 Oct 2025, 2D grounding): https://gitee.com/x-github/Qwen3-VL , https://blog.roboflow.com/use-qwen3-vl-in-google-colab/
+- WeDetect (CVPR 2026; open-vocabulary detector finetuned from Qwen3-VL, 13x faster): https://www.openaccess.thecvf.com/content/CVPR2026/supplemental/Fu_WeDetect_Fast_Open-Vocabulary_CVPR_2026_supplemental.pdf
+- Video Depth Anything licences (Small Apache-2.0, Large CC-BY-NC; metric model from Large): https://gitee.com/chen-chaos/Video-Depth-Anything_iw3 , https://huggingface.co/depth-anything/Metric-Video-Depth-Anything-Small/blob/main/README.md
+- RF-DETR changelog (latest 1.11.2, 3 Oct 2026): https://rfdetr.roboflow.com/latest/changelog/
+
 ## 2026-11-18
 
 **Summary.** Ten pull requests are open. #52 (research 11-17) already contains #51 (task 28, the learning-loop notebook) and every

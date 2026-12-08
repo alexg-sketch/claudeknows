@@ -86,3 +86,64 @@ def test_learning_loop_notebook_runs_loop_and_asks_questions_last():
              for l in code.splitlines()]
     compile("\n".join(lines), "notebook", "exec")
     assert "git add" not in code and "git push" not in code
+
+
+# --- task 29h: a failing notebook step stops "Run all" ---------------------------------------
+
+ALL_NOTEBOOKS = sorted(NB.parent.glob("*.ipynb"))
+
+
+def _code_cells(path):
+    nb = json.loads(path.read_text())
+    return ["".join(c["source"]) for c in nb["cells"] if c["cell_type"] == "code"]
+
+
+def test_no_notebook_runs_commands_that_cannot_stop_run_all():
+    assert len(ALL_NOTEBOOKS) >= 6
+    for path in ALL_NOTEBOOKS:
+        cells = _code_cells(path)
+        assert "def step(" in cells[0], path.name  # helper defined before anything runs
+        for line in "\n".join(cells).splitlines():
+            s = line.lstrip()
+            assert not s.startswith(("!python", "!pip", "!git clone", "!git fetch")), (path.name, s)
+            if s.startswith("step(f"):
+                assert "shlex.quote(" in s or "{EPOCHS}" in s, (path.name, s)
+
+
+def _helper_source():
+    first = _code_cells(NB.parent / "spatial_colab.ipynb")[0]
+    start = first.index("# --- step helper")
+    end = first.index("# --- end step helper ---")
+    return first[start:end]
+
+
+class _FakeShell:
+    def __init__(self, exit_code):
+        self.exit_code, self.user_ns, self.ran = exit_code, {}, []
+
+    def system(self, cmd):
+        self.ran.append(cmd)
+        self.user_ns["_exit_code"] = self.exit_code
+
+
+def _helper_with(shell):
+    ns = {"get_ipython": lambda: shell}
+    exec(_helper_source(), ns)
+    return ns["step"]
+
+
+def test_step_helper_passes_on_success_and_stops_on_failure():
+    import pytest
+    ok = _FakeShell(0)
+    _helper_with(ok)("python -m claudeknows.detector report", "test report")
+    assert ok.ran == ["python -m claudeknows.detector report"]
+    with pytest.raises(SystemExit) as stop:
+        _helper_with(_FakeShell(2))("python -m claudeknows.detector train", "train the detector")
+    msg = str(stop.value)
+    assert "train the detector" in msg and "exit code 2" in msg and "Run all" in msg
+
+
+def test_every_notebook_has_the_same_step_helper():
+    helper = _helper_source()
+    for path in ALL_NOTEBOOKS:
+        assert helper in _code_cells(path)[0], path.name
