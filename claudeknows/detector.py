@@ -85,7 +85,97 @@ def zoom_crop(img, target, rng, tries=10, keep=0.6):
     return img, target
 
 
-def train_transform(composite=None, rot_degrees=8, rot90_p=0.15, vflip_p=0.1, zoom_p=0.0, seed=0):
+# ------------------------------------------- "phone camera" effects (task 29e)
+
+# Chance of each effect when a photo is degraded (one effect per photo).
+DEGRADE_EFFECTS = (("motion blur", 0.4), ("focus blur", 0.2), ("noise", 0.2), ("compression", 0.2))
+STRESS_BLUR = 0.01  # the report's "stress" line: motion blur 1% of the photo's short side
+
+
+def motion_blur(img, length, angle):
+    """Blur a float CxHxW image along a straight line through the centre.
+
+    `length` in pixels, `angle` in degrees (0 = left-right, 90 = up-down). The kernel is a
+    1-px line summing to 1; edges are reflect-padded, so the image keeps its size."""
+    length = max(1, int(round(length)))
+    if length < 2:
+        return img
+    k = length if length % 2 else length + 1
+    c = k // 2
+    kernel = torch.zeros(k, k)
+    a = math.radians(angle)
+    for t in torch.linspace(-(length - 1) / 2, (length - 1) / 2, 4 * length).tolist():
+        kernel[int(round(c - t * math.sin(a))), int(round(c + t * math.cos(a)))] = 1.0
+    kernel /= kernel.sum()
+    ch = img.shape[0]
+    x = torch.nn.functional.pad(img[None], (c, c, c, c), mode="reflect")
+    w = kernel.to(img.dtype).expand(ch, 1, k, k)
+    return torch.nn.functional.conv2d(x, w, groups=ch)[0].clamp(0, 1)
+
+
+def jpeg_roundtrip(img, quality):
+    """Save as JPEG at `quality` and load again (OpenCV; float 0-1 RGB in, float32 0-1 RGB out)."""
+    import cv2
+    import numpy as np
+    rgb = (img.clamp(0, 1).permute(1, 2, 0).numpy() * 255.0 + 0.5).astype(np.uint8)
+    ok, buf = cv2.imencode(".jpg", cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR),
+                           [cv2.IMWRITE_JPEG_QUALITY, int(quality)])
+    if not ok:
+        return img
+    back = cv2.cvtColor(cv2.imdecode(buf, cv2.IMREAD_COLOR), cv2.COLOR_BGR2RGB)
+    return torch.from_numpy(back.astype(np.float32) / 255.0).permute(2, 0, 1).contiguous()
+
+
+def available_effects():
+    """Names of the effects the installed libraries support (an effect without one is skipped)."""
+    from torchvision.transforms.v2 import functional as F
+    have = {"motion blur": True, "focus blur": hasattr(F, "gaussian_blur"), "noise": True}
+    try:
+        import cv2  # noqa: F401
+        have["compression"] = True
+    except ImportError:
+        have["compression"] = False
+    return [name for name, _ in DEGRADE_EFFECTS if have[name]]
+
+
+def degrade(img, rng, effects=None):
+    """Apply ONE randomly chosen phone-camera effect to a float CxHxW image in 0-1.
+
+    Every random choice comes from `rng` (a `random.Random`), so a seeded or restored
+    generator gives the same result. Returns (image, effect name). Boxes are never touched."""
+    from torchvision.transforms.v2 import functional as F
+    effects = available_effects() if effects is None else effects
+    weights = dict(DEGRADE_EFFECTS)
+    if not effects:
+        return img, None
+    name = rng.choices(effects, weights=[weights[e] for e in effects])[0]
+    short = min(img.shape[-2:])
+    if name == "motion blur":
+        out = motion_blur(img, rng.uniform(0.005, 0.015) * short, rng.uniform(0, 180))
+    elif name == "focus blur":
+        s = rng.uniform(0.3, 1.2)
+        out = F.gaussian_blur(img, kernel_size=[5, 5], sigma=[s, s])
+    elif name == "noise":
+        s = rng.uniform(0.01, 0.03)
+        g = torch.Generator().manual_seed(rng.getrandbits(63))
+        out = (img + s * torch.randn(img.shape, generator=g, dtype=img.dtype)).clamp(0, 1)
+    else:
+        out = jpeg_roundtrip(img, rng.randint(30, 75))
+    return out.to(img.dtype), name
+
+
+def stress_image(pil, index):
+    """The report's fixed "stress" version of a test photo: motion blur of 1% of the short
+    side at an angle seeded by the photo's position in the test list (same every run)."""
+    import numpy as np
+    x = torch.from_numpy(np.asarray(pil.convert("RGB"), dtype=np.float32) / 255.0).permute(2, 0, 1)
+    angle = random.Random(index).uniform(0, 180)
+    y = motion_blur(x, STRESS_BLUR * min(x.shape[-2:]), angle)
+    return Image.fromarray((y.permute(1, 2, 0).numpy() * 255.0 + 0.5).astype(np.uint8))
+
+
+def train_transform(composite=None, rot_degrees=8, rot90_p=0.15, vflip_p=0.1, zoom_p=0.0, seed=0,
+                    degrade_p=0.0, log=print):
     """Random flip, small rotation, exact 90-degree turns, zoom in/out, shift, perspective, colour.
 
     Small tilts only (`rot_degrees`, default 8): boxes get looser as the tilt grows, which
@@ -98,8 +188,14 @@ def train_transform(composite=None, rot_degrees=8, rot90_p=0.15, vflip_p=0.1, zo
     are dropped. `composite` (a `CompositePaste`) runs first and adds pasted objects.
     With chance `zoom_p` (default 0 = off) a zoomed window around at least one box is cut out
     first (`zoom_crop`), so objects look like they do inside a test-time tile.
+    With chance `degrade_p` (default 0 = off) ONE "phone camera" effect is applied last
+    (motion blur, focus blur, noise or JPEG compression; `degrade`), pixels only.
     """
     zoom_rng = random.Random(seed)
+    degrade_rng = random.Random(seed + 2)
+    effects = available_effects() if degrade_p > 0 else []
+    if degrade_p > 0:
+        log(f"phone-camera effects on {degrade_p:.0%} of training photos: {', '.join(effects) or 'none available'}")
     t = v2.Compose([
         v2.RandomHorizontalFlip(),
         v2.RandomVerticalFlip(p=vflip_p),
@@ -127,22 +223,29 @@ def train_transform(composite=None, rot_degrees=8, rot90_p=0.15, vflip_p=0.1, zo
         img, out = t(tv_tensors.Image(img), {"boxes": boxes, "labels": tl})
         if empty:
             out = {"boxes": out["boxes"][:0], "labels": out["labels"][:0]}
-        return img.as_subclass(torch.Tensor), {"boxes": out["boxes"].as_subclass(torch.Tensor),
+        img = img.as_subclass(torch.Tensor)
+        if degrade_p > 0 and degrade_rng.random() < degrade_p:
+            img = degrade(img, degrade_rng, effects)[0]
+        return img, {"boxes": out["boxes"].as_subclass(torch.Tensor),
                                                "labels": out["labels"]}
 
     def reseed(value):
         """Restart the transform's own random generators (data-loader workers call this)."""
         zoom_rng.seed(value)
+        degrade_rng.seed(value + 2)
         if composite is not None and hasattr(composite, "rng"):
             composite.rng.seed(value + 1)
 
     def get_state():
-        return (zoom_rng.getstate(), composite.rng.getstate() if hasattr(composite, "rng") else None)
+        return (zoom_rng.getstate(), composite.rng.getstate() if hasattr(composite, "rng") else None,
+                degrade_rng.getstate())
 
     def set_state(state):
         zoom_rng.setstate(state[0])
         if state[1] is not None:
             composite.rng.setstate(state[1])
+        if len(state) > 2:  # resume files saved before task 29e have no degrade entry
+            degrade_rng.setstate(state[2])
     apply.reseed, apply.get_state, apply.set_state = reseed, get_state, set_state
     return apply
 
@@ -172,12 +275,63 @@ def lr_factor(it, total, warmup):
     return 0.02 + 0.98 * 0.5 * (1 + math.cos(math.pi * min(1.0, progress)))
 
 
+RFS_MAX = 3.0  # task 29m: a photo is shown at most 3 times per epoch
+
+
+def repeat_factors(samples, thresh, classes=OBJECT_NAMES):
+    """Task 29m, repeat factor sampling (as in detectron2's RepeatFactorTrainingSampler).
+
+    f(c) = share of `samples` containing object c, r(c) = min(3, max(1, sqrt(thresh / f(c))));
+    a photo's factor is the largest r of its objects (1 for a photo without boxes).
+    Returns (factors, info) with info = {"thresh", "objects": {name: {"share", "factor"}},
+    "photos", "per_epoch"}."""
+    samples = list(samples)
+    present = [{name for name, _ in s.boxes} for s in samples]
+    n = max(1, len(samples))
+    objects = {}
+    for c in classes:
+        k = sum(c in p for p in present)
+        if k:
+            f = k / n
+            objects[c] = {"share": f, "factor": min(RFS_MAX, max(1.0, math.sqrt(thresh / f)))}
+    factors = [max((objects[c]["factor"] for c in p if c in objects), default=1.0) for p in present]
+    return factors, {"thresh": thresh, "objects": objects, "photos": len(samples),
+                     "per_epoch": round(sum(factors))}
+
+
+def format_repeat_factors(info):
+    parts = [f"{c} in {100 * o['share']:.0f}% of photos x{o['factor']:.2f}"
+             for c, o in sorted(info["objects"].items(), key=lambda kv: kv[1]["share"])]
+    return (f"repeat factors: {', '.join(parts) or 'no boxes'}; "
+            f"epoch {info['photos']} -> {info['per_epoch']} photos")
+
+
+def repeat_epoch(samples, factors, rng):
+    """One epoch's photo list: each photo floor(r) times plus once more with chance r - floor(r)
+    (seeded `rng`), then trimmed or topped up with random picks to round(sum of r) photos, so
+    every epoch has the same length."""
+    samples = list(samples)
+    picked = []
+    for s, r in zip(samples, factors):
+        k = math.floor(r)
+        picked += [s] * (k + (1 if rng.random() < r - k else 0))
+    n = round(sum(factors))
+    if len(picked) > n:
+        keep = sorted(rng.sample(range(len(picked)), n))
+        picked = [picked[i] for i in keep]
+    base = list(picked) or samples
+    while len(picked) < n and base:
+        picked.append(rng.choice(base))
+    return picked
+
+
 def train_detector(train_samples, epochs=10, batch_size=4, lr=None, pretrained=True,
                    max_batches=None, device=None, log=print, seed=0, val_samples=None,
                    patience=4, warmup=200, grad_clip=10.0, stats=None, composite=0.0,
                    rot_degrees=8, rot90_p=0.15, negatives=None, neg_frac=0.15,
                    zoom_crop_p=0.0, ema_decay=0.0, resume_path=None, workers=0,
-                   gold=None, init_state=None):
+                   gold=None, init_state=None, keep_resume=False, degrade_p=0.0,
+                   cooldown_epochs=0, rfs_thresh=0.0, paste_balance=False):
     """Train on samples from `scan_detection`. Returns (model, history of train loss).
 
     Recipe (RESEARCH.md): SGD with lr 0.005 x batch/8 unless `lr` is given, linear
@@ -199,8 +353,20 @@ def train_detector(train_samples, epochs=10, batch_size=4, lr=None, pretrained=T
     `workers` loads photos in that many extra processes (0 = in the training process).
     `gold`: a manifest from `gold.load_gold`; training refuses (GoldLeak) if any gold image is in
     the training, validation or background photos.
+    `keep_resume`: leave the resume file in place after a normal finish, for a caller that
+    deletes it only once the model is safely saved (so a crash after training loses nothing).
+    `degrade_p`: chance of one "phone camera" effect (blur, noise, JPEG) per training photo
+    (task 29e; 0 = off). Training photos only, never validation, test or gold.
     `init_state`: start from these weights (a state dict, e.g. the current model's) instead of
     the freshly built model; None = fresh start (COCO weights when `pretrained`).
+    `cooldown_epochs` (task 29l; 0 = off): when the best epoch ended at more than 10% of the
+    starting rate, reload its weights and train this many more epochs with the rate falling in a
+    straight line from that epoch's rate to 0; the cooled weights are kept only if validation mAP
+    is at least as good. Needs `val_samples`. Result in `stats["cooldown"]`.
+    `rfs_thresh` (task 29m; 0 = off, try 0.5): repeat factor sampling, so photos of a rare object
+    (keys) are shown more often per epoch (`repeat_factors`); factors in `stats["repeat_factors"]`.
+    `paste_balance` (task 29m): with `composite` > 0, pick the object to paste uniformly first,
+    then one of its crops (otherwise the object with the most boxes is pasted most).
     """
     if gold:
         from .gold import assert_no_gold
@@ -212,8 +378,20 @@ def train_detector(train_samples, epochs=10, batch_size=4, lr=None, pretrained=T
     if init_state is not None:
         model.load_state_dict(init_state)
     model = model.to(device)
-    paste = CompositePaste(crop_pool(train_samples), composite, seed=seed) if composite > 0 else None
-    transform = train_transform(paste, rot_degrees, rot90_p, zoom_p=zoom_crop_p, seed=seed)
+    paste = (CompositePaste(crop_pool(train_samples), composite, seed=seed, balance=paste_balance)
+             if composite > 0 else None)
+    if paste_balance:
+        if paste is None:
+            log("--paste-balance does nothing without --composite: no objects are pasted")
+        else:
+            sizes = ", ".join(f"{k} {v}" for k, v in paste.pool_sizes().items())
+            log(f"paste pool: {sizes or 'empty'} crops (each object picked equally often)")
+    rfs = None
+    if rfs_thresh > 0:
+        factors, rfs = repeat_factors(train_samples, rfs_thresh)
+        log(format_repeat_factors(rfs))
+    transform = train_transform(paste, rot_degrees, rot90_p, zoom_p=zoom_crop_p, seed=seed,
+                                degrade_p=degrade_p, log=log)
     negatives = list(negatives or [])
     n_neg = min(len(negatives), round(len(train_samples) * neg_frac / (1 - neg_frac)))
     rng = random.Random(seed)
@@ -221,7 +399,8 @@ def train_detector(train_samples, epochs=10, batch_size=4, lr=None, pretrained=T
 
     def epoch_loader():
         extra = rng.sample(negatives, n_neg) if n_neg else []
-        ds = DetectionDataset(list(train_samples) + extra, transform=transform)
+        photos = repeat_epoch(train_samples, factors, rng) if rfs is not None else list(train_samples)
+        ds = DetectionDataset(photos + extra, transform=transform)
         return DataLoader(ds, batch_size=batch_size, shuffle=True, collate_fn=collate,
                           num_workers=workers, worker_init_fn=_seed_worker if workers else None,
                           pin_memory=pin)
@@ -245,12 +424,31 @@ def train_detector(train_samples, epochs=10, batch_size=4, lr=None, pretrained=T
                     rot_degrees=rot_degrees, rot90_p=rot90_p, neg_frac=neg_frac, zoom=zoom_crop_p,
                     ema=ema_decay, max_batches=max_batches, n_train=len(train_samples),
                     n_neg=len(negatives), warmup=warmup)
+    if degrade_p:  # only added when used, so older resume files still match
+        settings["degrade_p"] = degrade_p
     if init_state is not None:  # only added when used, so older resume files still match
         settings["init"] = "given"
+    if cooldown_epochs:  # task 29l; only added when used, so older resume files still match
+        settings["cooldown_epochs"] = cooldown_epochs
+    if rfs_thresh:  # task 29m; only added when used, so older resume files still match
+        settings["rfs_thresh"] = rfs_thresh
+    if paste_balance:
+        settings["paste_balance"] = True
+    best_step = 0  # optimiser steps done at the end of the best epoch (its learning rate)
+    phase, cool_done, cool = "main", 0, None
+    cool_sched_state = None
     start = 0
+    ck = None
     if resume_path and os.path.exists(resume_path):
-        ck = torch.load(resume_path, map_location=device, weights_only=True)
-        if ck["settings"] != settings:
+        try:
+            ck = torch.load(resume_path, map_location=device, weights_only=True)
+        except Exception as e:  # empty or cut-off file (e.g. a Drive write that never finished)
+            broken = resume_path + ".broken"
+            os.replace(resume_path, broken)
+            log(f"resume file {resume_path} could not be read ({type(e).__name__}): "
+                f"moved it to {broken} and starting fresh")
+    if ck is not None:
+        if not isinstance(ck, dict) or ck.get("settings") != settings:
             log(f"resume file {resume_path} was made with different settings: starting fresh")
         else:
             model.load_state_dict(ck["model"])
@@ -262,16 +460,35 @@ def train_detector(train_samples, epochs=10, batch_size=4, lr=None, pretrained=T
             start, step = ck["epoch"], ck["step"]
             history, val_history = ck["history"], ck["val_history"]
             best, best_epoch, best_state = ck["best"], ck["best_epoch"], ck["best_state"]
+            best_step = ck.get("best_step", best_epoch * per_epoch)  # older files: estimate
             rng.setstate(ck["rng"])
             transform.set_state(ck["transform_rng"])
             torch.set_rng_state(ck["torch_rng"].cpu())
-            log(f"resuming from {resume_path}: {start} of {epochs} epochs already done")
-    stopped = False
-    for epoch in range(start, epochs):
+            phase = ck.get("phase", "main")
+            if phase == "cooldown":
+                cool_done, cool, cool_sched_state = ck["cool_epoch"], ck["cool"], ck["cool_sched"]
+                log(f"resuming from {resume_path}: training done, {cool_done} of "
+                    f"{cooldown_epochs} cool-down epochs already done")
+            else:
+                log(f"resuming from {resume_path}: {start} of {epochs} epochs already done")
+
+    def save_resume(epoch):
+        tmp = resume_path + ".tmp"
+        torch.save(dict(settings=settings, model=model.state_dict(), opt=opt.state_dict(),
+                        sched=sched.state_dict(), scaler=scaler.state_dict(),
+                        ema=ema.state_dict() if ema is not None else None,
+                        epoch=epoch, step=step, history=history, val_history=val_history,
+                        best=best, best_epoch=best_epoch, best_state=best_state, best_step=best_step,
+                        rng=rng.getstate(), transform_rng=transform.get_state(),
+                        torch_rng=torch.get_rng_state(), phase=phase, cool_epoch=cool_done,
+                        cool=cool, cool_sched=cool_sched.state_dict() if phase == "cooldown" else None),
+                   tmp)
+        os.replace(tmp, resume_path)
+
+    def run_epoch(loader, scheduler):
+        nonlocal step
         model.train()
         loss_sum, n = 0.0, 0
-        if epoch:
-            loader = epoch_loader()
         for i, (images, targets) in enumerate(loader):
             if max_batches is not None and i >= max_batches:
                 break
@@ -285,7 +502,7 @@ def train_detector(train_samples, epochs=10, batch_size=4, lr=None, pretrained=T
             torch.nn.utils.clip_grad_norm_(params, grad_clip)
             scaler.step(opt)
             scaler.update()
-            sched.step()
+            scheduler.step()
             step += 1
             if ema is not None:
                 if step <= warmup:  # copy the raw weights until warm-up ends, then average
@@ -294,17 +511,29 @@ def train_detector(train_samples, epochs=10, batch_size=4, lr=None, pretrained=T
                     ema.update_parameters(model)
             loss_sum += float(loss.detach())
             n += 1
-        history.append(loss_sum / max(n, 1))
+        return loss_sum / max(n, 1)
+
+    def kept_weights():
+        return {k: t.detach().clone()
+                for k, t in (ema.module if ema is not None else model).state_dict().items()}
+
+    def validate():
+        v = mean_ap(ema.module if ema is not None else model, val_samples)
+        return 0.0 if v is None else v
+
+    stopped = False
+    for epoch in range(start if phase == "main" else epochs, epochs):
+        if epoch:
+            loader = epoch_loader()
+        history.append(run_epoch(loader, sched))
         msg = f"epoch {epoch + 1}/{epochs}: loss {history[-1]:.3f}"
         if val_samples:
-            v = mean_ap(ema.module if ema is not None else model, val_samples)
-            v = 0.0 if v is None else v
+            v = validate()
             val_history.append(v)
             msg += f", validation mAP {100 * v:.1f}%"
             if v > best:
-                best, best_epoch = v, epoch + 1
-                best_state = {k: t.detach().clone()
-                              for k, t in (ema.module if ema is not None else model).state_dict().items()}
+                best, best_epoch, best_step = v, epoch + 1, step
+                best_state = kept_weights()
             log(msg)
             if epoch + 1 - best_epoch >= patience:
                 log(f"no improvement for {patience} epochs: stopping, keeping epoch {best_epoch}")
@@ -312,18 +541,43 @@ def train_detector(train_samples, epochs=10, batch_size=4, lr=None, pretrained=T
         else:
             log(msg)
         if resume_path and not stopped:
-            tmp = resume_path + ".tmp"
-            torch.save(dict(settings=settings, model=model.state_dict(), opt=opt.state_dict(),
-                            sched=sched.state_dict(), scaler=scaler.state_dict(),
-                            ema=ema.state_dict() if ema is not None else None,
-                            epoch=epoch + 1, step=step, history=history, val_history=val_history,
-                            best=best, best_epoch=best_epoch, best_state=best_state,
-                            rng=rng.getstate(), transform_rng=transform.get_state(),
-                            torch_rng=torch.get_rng_state()), tmp)
-            os.replace(tmp, resume_path)
+            save_resume(epoch + 1)
         if stopped:
             break
-    if resume_path and os.path.exists(resume_path):
+    if cooldown_epochs > 0:
+        if phase == "main":
+            cool = _cooldown_plan(cooldown_epochs, best_state, best_epoch, lr_factor(best_step, total, warmup),
+                                  best, bool(val_samples), log)
+        if cool.get("run"):
+            n_cool = max(1, per_epoch * cooldown_epochs)
+            f0 = cool["start_factor"]
+            if phase == "main":  # start the cool-down from the kept (best) weights
+                model.load_state_dict(best_state)
+                if ema is not None:
+                    ema.module.load_state_dict(best_state)
+            cool_sched = torch.optim.lr_scheduler.LambdaLR(
+                opt, lambda it: f0 * max(0.0, 1.0 - it / n_cool))
+            if cool_sched_state is not None:  # resumed mid cool-down: same rate as before the break
+                cool_sched.load_state_dict(cool_sched_state)
+                for g, r in zip(opt.param_groups, cool_sched.get_last_lr()):
+                    g["lr"] = r
+            phase = "cooldown"
+            for c in range(cool_done, cooldown_epochs):
+                loss = run_epoch(epoch_loader(), cool_sched)
+                v = validate()
+                cool["val_map"].append(v)
+                cool_done = c + 1
+                log(f"cool-down epoch {cool_done}/{cooldown_epochs}: loss {loss:.3f}, "
+                    f"validation mAP {100 * v:.1f}%")
+                if v >= best:
+                    best, best_state, cool["kept"] = v, kept_weights(), True
+                cool["after"] = best if cool["kept"] else max(cool["val_map"])
+                if resume_path:
+                    save_resume(len(history))
+            log(f"best epoch {best_epoch} was at {100 * f0:.0f}% of the starting rate; cooled down "
+                f"{cooldown_epochs} epochs: validation mAP {100 * cool['before']:.1f}% -> "
+                f"{100 * cool['after']:.1f}% ({'kept' if cool['kept'] else 'not kept'})")
+    if resume_path and not keep_resume and os.path.exists(resume_path):
         os.remove(resume_path)
     if best_state is not None:
         model.load_state_dict(best_state)
@@ -332,7 +586,30 @@ def train_detector(train_samples, epochs=10, batch_size=4, lr=None, pretrained=T
     if stats is not None:
         stats.update(val_map=val_history, best_epoch=best_epoch or len(history),
                      epochs_run=len(history))
+        if cooldown_epochs > 0:
+            stats["cooldown"] = {k: v for k, v in cool.items() if k != "run"}
+        if rfs is not None:
+            stats["repeat_factors"] = rfs
     return model, history
+
+
+COOLDOWN_MIN_FACTOR = 0.1  # best epoch already at or below 10% of the starting rate: no cool-down
+
+
+def _cooldown_plan(epochs, best_state, best_epoch, factor, best, has_val, log):
+    """Task 29l: decide whether to cool down. Returns the `stats["cooldown"]` dict (+ "run")."""
+    plan = dict(epochs=epochs, start_factor=float(factor), before=float(max(best, 0.0)),
+                after=float(max(best, 0.0)), kept=False, val_map=[], run=False)
+    if not has_val or best_state is None:
+        plan["skipped"] = "no validation photos"
+        log("cool-down skipped: it needs validation photos to judge it")
+    elif factor <= COOLDOWN_MIN_FACTOR:
+        plan["skipped"] = "best epoch already at a low rate"
+        log(f"cool-down skipped: best epoch {best_epoch} was already at {100 * factor:.0f}% "
+            f"of the starting rate")
+    else:
+        plan["run"] = True
+    return plan
 
 
 def save_detector(model, path, history=(), extra=None):
@@ -497,13 +774,15 @@ def average_precision(images, label, keep=lambda box, sample: True, iou_thresh=0
     return ap
 
 
-def predict_samples(model, samples, min_score=0.05, tta=None):
+def predict_samples(model, samples, min_score=0.05, tta=None, stress=False):
     """Run the detector on test samples. Returns [(sample, gt, preds)] for `average_precision`.
 
-    `tta` is None (plain), "flip" (original + mirror + 1.3x) or "tiles" (also 4 tiles)."""
+    `tta` is None (plain), "flip" (original + mirror + 1.3x) or "tiles" (also 4 tiles).
+    `stress`: score a fixed motion-blurred copy of each photo instead (`stress_image`)."""
     out = []
-    for s in samples:
-        with Image.open(s.path) as im:
+    for i, s in enumerate(samples):
+        with Image.open(s.path) as raw:
+            im = stress_image(raw, i) if stress else raw
             found = (detect_tta(model, im, min_score=min_score, tiles=(tta == "tiles"))
                      if tta else detect(model, im, min_score=min_score))
         out.append((s, list(s.boxes), [(f["label"], f["score"], f["box"]) for f in found]))
@@ -731,6 +1010,115 @@ def format_report(report, ci=None, false_alarms=None, test_scenes=None):
     return "\n".join(lines).lstrip()
 
 
+def format_stress(sharp, stressed, classes=OBJECT_NAMES):
+    """The report's "stress" line (task 29e): mAP on fixed motion-blurred copies of the test
+    photos, and, when `sharp` (plain results on the same photos) is given, the paired difference."""
+    ap = build_report(stressed, classes)["overall"]["all"][0]
+    if ap is None:
+        return "\nstress (motion-blurred test photos): no boxes to score"
+    line = (f"\nstress (test photos with a fixed motion blur, {STRESS_BLUR:.0%} of the short side): "
+            f"mAP {100 * ap:.1f}%")
+    if sharp is not None:
+        diff, (lo, hi), word = compare_runs(sharp, stressed, classes)
+        line += f", {100 * diff:+.1f} points vs sharp (range {100 * lo:+.1f} to {100 * hi:+.1f}: {word})"
+    return line
+
+
+def degrade_decision(val_ab, own_ab=None, stress_ab=None):
+    """Task 29e: keep the phone-camera effects on only if validation mAP does not drop (lower end
+    of the paired range above -0.01) AND own footage or the stress test clearly improves.
+    Each argument is (difference, (low, high), verdict) from `compare_runs`, or None."""
+    if val_ab is None:
+        return False, "no validation boxes to compare on: keep --degrade-p 0"
+    if val_ab[1][0] <= -0.01:
+        return False, "validation mAP may drop: keep --degrade-p 0"
+    gains = [n for n, ab in (("your footage", own_ab), ("stress test", stress_ab))
+             if ab is not None and ab[2] == "helped"]
+    if not gains:
+        return False, "no clear gain on your footage or the stress test: keep --degrade-p 0"
+    return True, f"validation holds and {' and '.join(gains)} improved: turn it on (--degrade-p 0.3)"
+
+
+def cooldown_decision(val_ab, own_ab=None, stress_ab=None, all_ab=None):
+    """Task 29l: turn the cool-down on only if validation mAP does not drop (lower end of the
+    paired range above -0.01) AND your footage or the whole test set clearly improves."""
+    if val_ab is None:
+        return False, "no validation boxes to compare on: keep --cooldown-epochs 0"
+    if val_ab[1][0] <= -0.01:
+        return False, "validation mAP may drop: keep --cooldown-epochs 0"
+    gains = [n for n, ab in (("your footage", own_ab), ("all test photos", all_ab))
+             if ab is not None and ab[2] == "helped"]
+    if not gains:
+        return False, "no clear gain on your footage or the whole test set: keep --cooldown-epochs 0"
+    return True, f"validation holds and {' and '.join(gains)} improved: turn it on (--cooldown-epochs 2)"
+
+
+def balance_decision(val_ab, own_ab=None, stress_ab=None, all_ab=None, per_object=None):
+    """Task 29m: turn on repeat factor sampling + balanced pasting only if validation mAP does
+    not drop (lower end of the paired range above -0.01), keys clearly improve on the test
+    photos, and no object drops by more than 2 points. `per_object` is the
+    `paired_differences` dict for all test photos."""
+    off = "keep --rfs-thresh 0 (and no --paste-balance)"
+    if val_ab is None:
+        return False, f"no validation boxes to compare on: {off}"
+    if val_ab[1][0] <= -0.01:
+        return False, f"validation mAP may drop: {off}"
+    per_object = per_object or {}
+    keys = per_object.get("keys")
+    if keys is None:
+        return False, f"no keys boxes in the test photos to judge by: {off}"
+    if keys[1] <= 0:
+        return False, f"keys did not clearly improve ({100 * keys[0]:+.1f} points): {off}"
+    drops = [f"{n} {100 * d[0]:+.1f}" for n, d in per_object.items()
+             if n != "overall" and d is not None and d[0] < -0.02]
+    if drops:
+        return False, f"keys improved but {', '.join(drops)} points (more than 2): {off}"
+    return True, (f"validation holds, keys improved {100 * keys[0]:+.1f} points and no object dropped "
+                  "more than 2: turn it on (--rfs-thresh 0.5 --paste-balance)")
+
+
+CHANGES = {"degrade": degrade_decision, "cooldown": cooldown_decision, "balance": balance_decision}
+
+
+def compare_checkpoints(a_path, b_path, val, test, classes=OBJECT_NAMES, change="degrade"):
+    """Paired A/B of two saved detectors (A = without the change, B = with it): validation
+    mAP, your footage in the test set, and the stress (motion-blur) test; with
+    change="cooldown" also all test photos. The last line is the keep/turn-on advice for
+    that change (`CHANGES`). Returns the printable lines."""
+    a, _ = load_detector(a_path)
+    b, _ = load_detector(b_path)
+
+    def ab(samples, **kw):
+        if not samples:
+            return None
+        ra, rb = predict_samples(a, samples, **kw), predict_samples(b, samples, **kw)
+        try:
+            return compare_runs(ra, rb, classes)
+        except (TypeError, ValueError):  # no boxes to score
+            return None
+    own = [x for x in test if x.source == "own"]
+    rows = (("validation", ab(val)), ("your footage (test)", ab(own)),
+            ("stress test (motion blur)", ab(test, stress=True)))
+    if change in ("cooldown", "balance"):
+        rows += (("all test photos", ab(test)),)
+    lines = [f"B ({b_path}) minus A ({a_path}), mAP@0.5 points:"]
+    for name, r in rows:
+        lines.append(f"  {name:<28}" + ("no boxes" if r is None else
+                     f"{100 * r[0]:+.1f}  (range {100 * r[1][0]:+.1f} to {100 * r[1][1]:+.1f}: {r[2]})"))
+    args = [r for _, r in rows]
+    if change == "balance":  # task 29m: judged per object on all test photos
+        per = paired_differences(predict_samples(a, test), predict_samples(b, test), classes) if test else {}
+        lines.append("  per object (all test photos):")
+        for name in classes:
+            d = per.get(name)
+            lines.append(f"    {name:<26}" + ("no boxes" if d is None else
+                         f"{100 * d[0]:+.1f}  (range {100 * d[1]:+.1f} to {100 * d[2]:+.1f}: "
+                         f"{verdict(d[1], d[2])})"))
+        args.append(per)
+    lines.append(CHANGES[change](*args)[1])
+    return lines
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -753,6 +1141,16 @@ def main(argv=None):
                    help="largest share of each epoch that is background-only photos (0 = none)")
     t.add_argument("--zoom-crop-p", type=float, default=0.0,
                    help="chance of training on a zoomed window around a box (pairs with --tta tiles)")
+    t.add_argument("--degrade-p", type=float, default=0.0,
+                   help="chance of one phone-camera effect (blur, noise, JPEG) per training photo, e.g. 0.3 (0 = off)")
+    t.add_argument("--cooldown-epochs", type=int, default=0,
+                   help="after training, settle the kept weights at a falling rate for this many "
+                        "epochs, e.g. 2 (task 29l; 0 = off; kept only if validation holds)")
+    t.add_argument("--rfs-thresh", type=float, default=0.0,
+                   help="show photos of rare objects (keys) more often per epoch, e.g. 0.5 "
+                        "(task 29m, repeat factor sampling; 0 = off)")
+    t.add_argument("--paste-balance", action="store_true",
+                   help="with --composite: paste each object equally often (task 29m)")
     t.add_argument("--ema-decay", type=float, default=0.0,
                    help="moving average of the weights, e.g. 0.995 (0 = off)")
     t.add_argument("--resume", default=None, metavar="PATH",
@@ -771,6 +1169,15 @@ def main(argv=None):
     r.add_argument("--checkpoint", default="detector.pt")
     r.add_argument("--tta", choices=["flip", "tiles"], default=None,
                    help="test-time augmentation: flip = mirror + 1.3x, tiles = also 4 zoomed tiles")
+    c = sub.add_parser("compare", help="paired A/B of two checkpoints (task 29e: --degrade-p 0 vs 0.3)")
+    c.add_argument("--root", default="data/detection")
+    c.add_argument("--gold-dir", default=None)
+    c.add_argument("--a", required=True, help="checkpoint trained WITHOUT the change")
+    c.add_argument("--b", required=True, help="checkpoint trained WITH the change")
+    c.add_argument("--val-frac", type=float, default=0.15, help="same as used in train")
+    c.add_argument("--change", choices=sorted(CHANGES), default="degrade",
+                   help="which change B has, for the keep/turn-on advice in the last line "
+                        "(balance = task 29m --rfs-thresh/--paste-balance)")
     a = p.parse_args(argv)
     samples, pending = scan_detection(a.root)
     from .gold import default_gold_dir, gold_samples, load_gold, remove_gold, verify_gold
@@ -781,6 +1188,10 @@ def main(argv=None):
     scenes = scene_groups(samples)
     train, test = split_detection(samples, scenes=scenes, min_own_test=1)
     negs_train, negs_test = split_detection(scan_negatives(a.root))
+    if a.cmd == "compare":
+        val = split_detection(train, a.val_frac, scenes=scenes)[1] if a.val_frac > 0 else []
+        print("\n".join(compare_checkpoints(a.a, a.b, val, test, change=a.change)))
+        return
     if a.cmd == "train":
         fit, val = (split_detection(train, a.val_frac, scenes=scenes) if a.val_frac > 0
                     else (train, []))
@@ -792,11 +1203,15 @@ def main(argv=None):
                                      negatives=negs_train if a.neg_frac > 0 else None,
                                      neg_frac=a.neg_frac, zoom_crop_p=a.zoom_crop_p,
                                      ema_decay=a.ema_decay, resume_path=a.resume,
-                                     workers=a.workers, gold=gold)
+                                     workers=a.workers, gold=gold, keep_resume=True,
+                                     degrade_p=a.degrade_p, cooldown_epochs=a.cooldown_epochs,
+                                     rfs_thresh=a.rfs_thresh, paste_balance=a.paste_balance)
         cuts = best_thresholds(model, val) if val else {}
         if cuts:
             print(format_cutoffs(cutoff_table(predict_samples(model, val, 0.05), cuts=cuts)))
         save_detector(model, a.out, hist, extra={"train_stats": stats, "thresholds": cuts})
+        if a.resume and os.path.exists(a.resume):  # only now: a crash before this keeps progress
+            os.remove(a.resume)
         print(f"saved {a.out} (best epoch {stats['best_epoch']} of {stats['epochs_run']} run)")
     else:
         model, classes = load_detector(a.checkpoint)
@@ -806,6 +1221,8 @@ def main(argv=None):
         n_scenes = len({scenes[x.group] for x in test if x.source == "own"}) or None
         print(format_report(build_report(results, classes), bootstrap_ci(results, classes),
                             alarms, n_scenes))
+        print(format_stress(results if not a.tta else None, predict_samples(model, test, stress=True),
+                            classes))
         if saved:
             print(format_cutoffs(cutoff_table(results, classes, cuts=saved)) +
                   "\n(precision/recall on the test set at those cut-offs)")
