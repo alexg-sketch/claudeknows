@@ -152,21 +152,86 @@ def gold_view(sample, size=480):
     return im
 
 
+REASONS = ("wrong", "missing")  # why a photo got No (task 29k): a box is wrong / something has no box
+REJECTED_KEY = "_rejected"  # per folder: footage frames OWLv2 found nothing in (not a photo)
+
+
 def load_answers(path):
+    """Alex's gold-set answers: photo name -> True/False (older format) or
+    {"ok", "why", "folder", "scene"} (task 29k). Keys starting with "_" are not photos."""
     p = Path(path)
     return json.loads(p.read_text()) if p.exists() else {}
 
 
-def save_answer(path, name, ok):
-    """Remember one yes/no about a candidate photo (file name) right away, e.g. in Drive."""
-    p = Path(path)
-    answers = load_answers(p)
-    answers[name] = bool(ok)
+def answer_ok(v):
+    """True if an answer (old true/false or new dict) is a Yes."""
+    return bool(v.get("ok")) if isinstance(v, dict) else bool(v)
+
+
+def photo_answers(answers):
+    """Only the photo answers (drops "_rejected" and any other "_" key)."""
+    return {k: v for k, v in answers.items() if not k.startswith("_")}
+
+
+def _write(p, answers):
     p.parent.mkdir(parents=True, exist_ok=True)
     tmp = p.with_suffix(".tmp")
     tmp.write_text(json.dumps(answers, indent=1))
     tmp.replace(p)
+
+
+def save_answer(path, name, ok, why=None, folder=None, scene=None):
+    """Remember one answer about a candidate photo (file name) right away, e.g. in Drive.
+    why: for a No, "wrong" (a box is wrong) or "missing" (something has no box); a Yes
+    has no reason. Without why/folder/scene the old true/false entry is written."""
+    if why is not None and why not in REASONS:
+        raise ValueError(f"why must be one of {REASONS} or None, not {why!r}")
+    if name.startswith("_"):
+        raise ValueError(f"{name!r} is not a photo name")
+    p = Path(path)
+    answers = load_answers(p)
+    ok = bool(ok)
+    if why is None and folder is None and scene is None:
+        answers[name] = ok
+    else:
+        answers[name] = {"ok": ok, "why": None if ok else why, "folder": folder, "scene": scene}
+    _write(p, answers)
     return answers
+
+
+def rejected_counts(root="data/detection"):
+    """Per folder of Alex's footage: frames the auto-boxer (OWLv2) found nothing in."""
+    from .detection_data import load_boxes
+    out = {}
+    for f in FOLDERS:
+        entries = load_boxes(Path(root) / "own" / f)
+        if entries:
+            out[f] = sum(e.get("by") == "rejected" for e in entries.values())
+    return out
+
+
+def save_rejected(path, counts):
+    """Store `rejected_counts` under "_rejected" in the answers file (kept by later clicks)."""
+    p = Path(path)
+    answers = load_answers(p)
+    answers[REJECTED_KEY] = {k: int(v) for k, v in counts.items()}
+    _write(p, answers)
+    return answers
+
+
+def answer_summary(answers, manifest=None, own_root=None):
+    """Plain lines per object: "OWLv2 got N of M photos fully right; K had an object with
+    no box" (from Alex's answers; counts per folder as `drift.owl_footage`)."""
+    from .drift import owl_footage
+    rows = owl_footage(answers, manifest, own_root)
+    lines = []
+    for folder, r in sorted(rows.items()):
+        line = f"{folder}: OWLv2 got {r['yes']} of {r['yes'] + r['no']} photos fully right"
+        line += f"; {r['missing']} had an object with no box; {r['wrong']} had a wrong box"
+        if r["rejected"] is not None:
+            line += f"; {r['rejected']} footage frames where it found nothing"
+        lines.append(line)
+    return lines
 
 
 def freeze_from_answers(cands, answers, root, dest, scenes=None, min_scenes=MIN_SCENES,
@@ -179,7 +244,7 @@ def freeze_from_answers(cands, answers, root, dest, scenes=None, min_scenes=MIN_
     if load_gold(dest) is not None:
         log(f"a gold set already exists in {dest}; it is frozen, nothing changed")
         return None
-    yes = [s for s in cands if answers.get(s.path.name)]
+    yes = [s for s in cands if answer_ok(answers.get(s.path.name, False))]
     unit = (lambda s: scenes.get(s.group, s.group)) if scenes else (lambda s: s.group)
     n_scenes = len({unit(s) for s in yes})
     if not yes:
@@ -191,6 +256,8 @@ def freeze_from_answers(cands, answers, root, dest, scenes=None, min_scenes=MIN_
         return None
     manifest = build_gold(mark_checked(yes, [s.path.name for s in yes]), root, force=True, log=log)
     copy_gold(manifest, root, dest, log=log)
+    for line in answer_summary(answers, manifest):  # task 29k
+        log(line)
     return manifest
 
 
