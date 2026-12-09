@@ -3,6 +3,89 @@
 Daily notes from the research advisor. The dev routine reads the roadmap tasks tagged
 `[research YYYY-MM-DD]`; this file holds the reasoning and sources behind them.
 
+## 2026-12-09
+
+**Summary.** Twenty-four pull requests are open. The newest, #79 (research 12-08), already contains all the others (#78 back to
+#55), so I started from it. The dev routine builds **29m** next, then 29n-29r. Their plans still match the code, and nothing new
+and permissive came out in detectors or depth models (details below). So today I checked **the internet labels themselves**, the
+way 12-08 checked the split. I streamed the real Open Images label and box files and repeated the downloader's pick. In detection mode,
+`find_candidates` keeps a photo's own-object boxes only if both sides are at least 3% of the photo (`MIN_BOX_SIDE`) and the box is not
+"group-of" (a crowd of objects in one box) or a drawing. The skipped objects stay in the photo **with no label**. For **shoes**, **47%
+of the candidate photos** have such dropped Footwear boxes: about **2,900 dropped shoes next to about 4,000 kept boxes** (often the
+feet of people further back in a street photo). Another 5% have group-of shoe boxes. For water bottles it is 8% (407 dropped boxes)
+and 2%. Two effects follow. (1) Training teaches those small shoes as background, which works against the "near *and far*" goal.
+(2) Scoring counts a *correct* detection of one of them as a false alarm. That lowers the shoes test score and the "far (small)"
+row, pushes the 23m shoes cut-off up, and would make the new mistake breakdown (29r) blame "false alarms on the background".
+The Open Images rules themselves say group-of boxes count as found when any detection lands inside, not as background. A
+missing-label study shows erased labels cost several mAP points. **One roadmap change:** new task **29s**, which keeps the dropped
+boxes as "ignore" boxes. Scoring always skips detections on them (a fix to the measurement). Painting them out in training is an
+optional switch to A/B through 29o.
+
+### Recommendations
+
+**1. Keep Open Images' small and grouped boxes as "ignore" boxes: not objects, not background (new task 29s; small effort, low risk).**
+- What: the box rows the downloader already reads, and today throws away, are saved per photo in `web/ignore_boxes.json`. The file is
+  separate, so `boxes.json`, the OWLv2 steps and the 29d snapshot stay as they are. There is also a one-off command for photos that
+  are already downloaded. (b) Scoring: an extra detection lying at least 50% inside an ignore box is neither a hit nor a false alarm.
+  This is the Open Images group-of rule (intersection over the detection's area > 0.5), applied in AP, the 23m cut-off sweep, the
+  ranges, the stress views and 29r. (c) Training, off by default: `--paint-ignored` fills each ignore box (grown 10%) with the
+  photo's mean colour before augmentation. Photos where that would cover more than 30% are skipped. It is judged as one more 29o
+  experiment.
+- Why here: shoes are the object with the most of these boxes, and far/small objects are exactly what walk frames will be full of.
+  Today the training data says "a 20-pixel shoe is background" in half of the shoe photos, and the test counts the model wrong when it
+  finds one. Painting is the simple way to get "ignore" behaviour from torchvision's Faster R-CNN, which has no ignore-region
+  option. The few-shot LVC paper (already in this log, 11-07) got +4.4 nAP from treating unverified objects as ignore regions instead
+  of background. The background-recalibration paper found that erasing 50% of labels costs about 9 mAP points that a missing-label
+  fix wins back. Our share of unlabelled shoes is in that range.
+- Why not simply keep the tiny boxes as real labels (set `MIN_BOX_SIDE` to 0)? Under ~20 px they are below the smallest anchor
+  (32 px) on the coarse (stride 16 and 32) feature maps this MobileNet FPN uses, so they would be hard, noisy positives. Ignoring them is the
+  cautious middle. It can be revisited if 29r shows many "missed (small/far)" shoes.
+- Expected gain: (b) no model change. The shoes test score and "far" row become fair, probably a few points higher, and the
+  cut-offs and 29r verdicts become trustworthy. (c) Unknown, plausibly a few points on shoes. That is why it is off by default and judged
+  by 29o. Effort: ~80 lines + tests. Cost: no extra GPU time; the one-off command streams one 2 GB file (~4 min). Risk: low (with
+  no ignore file everything is byte-identical to today; `EVAL_VERSION` keeps old and new scores from being compared).
+- Licence: own code; Open Images boxes are CC BY 4.0 and already used.
+- How to build it: see roadmap 29s.
+
+### Considered but not recommended
+- **Other bottles labelled "water bottle":** every Bottle box in a water-bottle-labelled photo becomes `water_bottle`. Measured: 49 of
+  1,132 candidates (4%, 8% of boxes) also carry wine/beer/alcohol labels, 15% carry "Soft drink", and the 14% of photos with 4+
+  bottle boxes hold 43% of all bottle boxes. In a 12-photo sample of those, about a third showed wine/beer bottles, crushed
+  bottles on the ground, a bottle wall or a shop shelf. Single-box photos looked clean. Filtering (drop alcohol-labelled photos,
+  cap at 3 boxes) would change which photos are downloaded and force a 29d snapshot rebuild. Better to wait for 29r: if water bottles
+  show many false alarms or wrong names on Alex's gold photos (wine bottles in the kitchen), revisit.
+- **Copying human Footwear boxes into water-bottle photos** instead of relying on OWLv2's fill-in (23c): only 35 of 1,132 water-bottle
+  candidates (3%) have usable Footwear boxes, so it is not worth a task.
+- **Metric3D v2 ViT-Small (metric depth):** the code is BSD-2, but the weights' licence is not stated. It would also replace your chosen
+  Depth Anything V2 Small. Not recommended.
+- **New detectors / depth:** nothing new and permissive since 12-08 (RF-DETR N-M stays the Apache-2.0 option, XL/2XL under a
+  separate licence; Depth Pro 2 stays research-only).
+
+### For Alex to decide
+- **Merging:** nothing has been merged into `main` since 11-19, so 24 pull requests are now waiting. Merging only the newest one
+  (today's) brings in all of them at once, and the others close automatically.
+- **Order:** 29q (12-08) and 29s both change how test scores are counted, so it is cleanest to build them before 29o's experiments
+  start saving verdicts. They sit after 29r as the rules require. If you agree, you can move 29q and 29s up to just before 29o.
+- Still open from earlier: hard photos in the gold set (11-26); RF-DETR / DEIMv2 (10-16); Depth Anything V3 Small vs V2 Small
+  (10-19); SAM 3 as a third labeller (11-07).
+
+### Sources
+- Own measurement (this session): streamed `oidv7-train-annotations-human-imagelabels.csv` and `oidv6-train-annotations-bbox.csv`
+  from storage.googleapis.com/openimages. Water bottle: 1,892 photos labelled Water bottle, 1,132 with at least one kept Bottle box
+  (the downloader's candidate pool), 2,560 kept boxes; 95 photos with 407 boxes dropped as thinner than 3%, 20 with group-of
+  boxes. Shoes: the first 1,200 photos (ID order) with a kept Footwear box, 3,995 kept boxes; 568 photos (47%) with 2,872 dropped
+  thin boxes, 57 (5%) with group-of boxes. Contact sheets of 36 sampled photos checked by eye.
+- Repo: `claudeknows/openimages.py` (`find_candidates`: skips `IsGroupOf`/`IsDepiction` rows and, with `all_boxes`, boxes under
+  `min_box_side`), `claudeknows/detection_data.py` (`MIN_BOX_SIDE = 0.03`, `download_object`, `DetSample`),
+  `claudeknows/detector.py` (`average_precision` counts every unmatched prediction as a false alarm; `IMAGE_SIZE = (640, 960)`).
+- Open Images detection evaluation rules (group-of boxes, non-exhaustive labels): https://storage.googleapis.com/openimages/web/evaluation.html
+- Zhang et al., Solving Missing-Annotation Object Detection with Background Recalibration Loss (2020): https://arxiv.org/abs/2002.05274
+- Kaul et al., Label, Verify, Correct (ignore regions, +4.4 nAP): https://arxiv.org/pdf/2112.05749
+- Sampling techniques for large-scale detection (Open Images is sparsely annotated; ignore rather than treat as background):
+  https://arxiv.org/pdf/1811.10862
+- Metric3D (code licence BSD-2, weights licence not stated): https://github.com/YvanYin/Metric3D
+- RF-DETR licences: https://github.com/roboflow/rf-detr
+
 ## 2026-12-08
 
 **Summary.** Twenty-three pull requests are open. The newest, #78 (dev 12-07, task 29l), already contains all the others (#77 back to
