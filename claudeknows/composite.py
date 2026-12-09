@@ -56,9 +56,25 @@ def _feather_mask(h, w, f=FEATHER):
 class CompositePaste:
     """Callable (image 3xHxW 0..1, target) -> (image, target); pastes with probability `p`."""
 
-    def __init__(self, pool, p=0.3, max_paste=3, seed=None):
+    def __init__(self, pool, p=0.3, max_paste=3, seed=None, balance=False):
         self.pool, self.p, self.max_paste = list(pool), p, max_paste
         self.rng = random.Random(seed)
+        # task 29m: balance=True picks an object first (uniformly), then one of its crops, so the
+        # object with the most boxes (shoes) is not pasted most often
+        self.balance = balance
+        self.by_label = {}
+        for item in self.pool:
+            self.by_label.setdefault(item[1], []).append(item)
+        self.labels = sorted(self.by_label)
+
+    def pool_sizes(self, classes=OBJECT_NAMES):
+        """{object name: number of crops in the pool}."""
+        return {classes[k - 1]: len(v) for k, v in sorted(self.by_label.items())}
+
+    def pick(self):
+        if self.balance:
+            return self.rng.choice(self.by_label[self.rng.choice(self.labels)])
+        return self.rng.choice(self.pool)
 
     def _load(self, path, box):
         with Image.open(path) as im:
@@ -75,7 +91,7 @@ class CompositePaste:
         labels = target["labels"].tolist()
         h, w = image.shape[-2:]
         for _ in range(self.rng.randint(1, self.max_paste)):
-            path, label, box = self.rng.choice(self.pool)
+            path, label, box = self.pick()
             crop = self._load(path, box)
             ch, cw = crop.shape[-2:]
             scale = min(self.rng.uniform(0.5, 1.5), MAX_FRACTION * h / ch, MAX_FRACTION * w / cw)

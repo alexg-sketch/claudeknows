@@ -1,5 +1,49 @@
 # Progress log
 
+## 2026-12-09
+**This includes everything from PRs #55, #57, #58, #59, #60, #61, #62, #63, #64, #65, #66, #67, #68, #69, #70, #71, #72,
+#73, #74, #75, #76, #77, #78, #79 and #80.** Merging this one is enough; the others will close automatically. (#80,
+today's research PR, already contained all the others, so today's branch started from it.) `main` already contains
+everything the roadmap marked as done up to 29b and the gold-set notebook; the rest (29c-29l, the 11-19 resume fix,
+the research notes up to today, and today's 29m) comes in with this PR.
+
+**Done: task 29m, let the detector practise keys more (off by default)**
+- Why: in every round of training each photo is shown once. There are only ~100-150 key photos against ~300 each for
+  bottles and shoes, so keys get the fewest lessons. And when objects are pasted into photos (`--composite`), a random
+  *box* was picked, so shoes (often 2+ boxes per photo) were pasted most and keys least.
+- Now, two switches:
+  - `--rfs-thresh 0.5` ("repeat factor sampling", the method detectron2 uses): photos with a rare object are shown up
+    to 3 times per round. For each object it works out how many photos contain it; the rarer it is, the more often its
+    photos are repeated (never more than 3x, never less than 1x). Each round always has the same number of photos, so
+    the learning-rate schedule, the cool-down (29l) and "Run all again after a disconnect" all keep working. It prints
+    one line, e.g. "repeat factors: keys in 18% of photos x1.67, water_bottle 40% x1.12, shoes 45% x1.05; epoch 412 ->
+    468 photos", and saves it in the model file.
+  - `--paste-balance`: when pasting is on, first pick the object (each equally often), then one of its crops. It prints
+    how many crops of each object there are. Without `--composite` it does nothing (and says so).
+- Spatial notebook: new optional step **6e** (only with `RUN_EXPERIMENTS = True`) trains a copy with both switches and
+  compares it with step 5's model, photo by photo and per object (`detector compare --change balance`). Its last line
+  says whether to turn it on: only if keys clearly improve, no object drops by more than 2 points and validation does
+  not drop. Note: step 5 trains without pasting, so in 6e it is really the repeat sampling that is being tested;
+  `--paste-balance` matters once pasting (step 6b) is turned on.
+- Learning loop: `retrain --rfs-thresh 0.5 --paste-balance` and `colab_retrain_fn(rfs_thresh=0.5, paste_balance=True)`
+  can use it. It counts as a new recipe only when on, so your saved noise floor stays valid while it is off; old resume
+  files still load.
+- Tests: 12 new (off = exactly today's training; a photo with keys in 1 of 10 photos gets factor 2.24 and every round
+  has the same length; the cap of 3; balanced pasting picks keys about half the time from 9 shoe + 1 key crops, and off
+  draws exactly as before; a disconnect mid-run gives the same final model; recipe, CLI and decision rules; notebook
+  step 6e). All 245 tests pass (1 skipped).
+
+**Next**
+- 29n (teach the detector partly hidden objects, off by default), then 29o (one experiment per Colab session) and 29p
+  (stop when Colab gives no GPU).
+
+**For Alex to decide**
+- Nothing blocking. `RUN_EXPERIMENTS = True` now means four extra trainings (about 3-4 hours), more than a free Colab
+  session reliably gives; 29o will spread them over several sessions. Until then, leave it off.
+- There are now 25 open pull requests waiting. This one contains all of them, so merging just this one clears the queue.
+- Authorship check: every commit on main and on this branch is by Claude or Alex (GitHub web-merges by "GitHub"), so
+  running the notebooks is fine.
+
 ## 2026-12-07
 **This includes everything from PRs #55, #57, #58, #59, #60, #61, #62, #63, #64, #65, #66, #67, #68, #69, #70, #71, #72,
 #73, #74, #75, #76 and #77.** Merging this one is enough; the others will close automatically. (#77, today's research PR,
