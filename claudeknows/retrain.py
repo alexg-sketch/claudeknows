@@ -381,8 +381,8 @@ def recipe_of(train_kwargs, pretrained=True, training_set=None):
     keys = ("epochs", "batch_size", "lr", "composite", "rot_degrees", "rot90_p", "neg_frac",
             "zoom_crop_p", "ema_decay", "patience", "max_batches")
     recipe = {"pretrained": pretrained, **{k: train_kwargs.get(k) for k in keys}}
-    for k in ("degrade_p", "cooldown_epochs", "rfs_thresh", "paste_balance"):
-        # tasks 29e/29l/29m: only when on, so older noise floors stay valid
+    for k in ("degrade_p", "cooldown_epochs", "rfs_thresh", "paste_balance", "hide_p"):
+        # tasks 29e/29l/29m/29n: only when on, so older noise floors stay valid
         if train_kwargs.get(k):
             recipe[k] = train_kwargs[k]
     if training_set:
@@ -518,6 +518,8 @@ def _train_args(p):
                    help="show photos of rare objects (keys) more often, e.g. 0.5 (task 29m; 0 = off)")
     p.add_argument("--paste-balance", action="store_true",
                    help="paste each object equally often when pasting is on (task 29m)")
+    p.add_argument("--hide-p", type=float, default=0.0,
+                   help="chance per training photo of covering part of some objects, e.g. 0.3 (task 29n; 0 = off)")
 
 
 def _data(a, log=print):
@@ -538,7 +540,7 @@ def _data(a, log=print):
                   workers=a.workers, max_batches=a.max_batches, negatives=negs or None)
     if getattr(a, "cooldown_epochs", 0):  # task 29l; absent when off, so the recipe stays the same
         kwargs["cooldown_epochs"] = a.cooldown_epochs
-    for k in ("rfs_thresh", "paste_balance"):  # task 29m; absent when off, so the recipe stays the same
+    for k in ("rfs_thresh", "paste_balance", "hide_p"):  # tasks 29m/29n; absent when off, so the recipe stays the same
         if getattr(a, k, None):
             kwargs[k] = getattr(a, k)
     return base, gsamps, gold, kwargs

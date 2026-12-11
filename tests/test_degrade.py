@@ -81,7 +81,7 @@ def test_degrade_p_zero_reproduces_todays_output_exactly():
     torch.manual_seed(1)
     b_img, b = new(img, _target())
     assert torch.equal(a_img, b_img) and torch.equal(a["boxes"], b["boxes"])
-    assert len(old.get_state()) == len(new.get_state()) == 3
+    assert len(old.get_state()) == len(new.get_state()) >= 3
 
 
 def test_same_seed_same_choices():

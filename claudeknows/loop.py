@@ -519,13 +519,14 @@ def prepare_training_photos(root, photos_dir=None, snapshot_dir=None, cap=300, n
 
 def colab_retrain_fn(root, models_dir, frames_dir, photos_dir=None, gold_dir=None, epochs=15,
                      workers=2, noise_floor=True, snapshot_dir=None, cooldown_epochs=0, rfs_thresh=0.0,
-                     paste_balance=False, log=print):
+                     paste_balance=False, hide_p=0.0, log=print):
     """retrain_fn for Colab: put the original photos in `root` (from the Drive snapshot when
     possible, task 29d), measure any missing noise-floor seeds (only with a gold set; again
     whenever the snapshot changes), then train + gate one candidate on the original photos +
     approved walk frames. The gold set lives in `gold_dir` (Drive). `cooldown_epochs` > 0
     turns on the task 29l cool-down (a new recipe, so the noise floor is measured again);
-    `rfs_thresh` / `paste_balance` turn on task 29m (practise keys more; also a new recipe)."""
+    `rfs_thresh` / `paste_balance` turn on task 29m (practise keys more; also a new recipe);
+    `hide_p` > 0 turns on task 29n (partly hidden objects; also a new recipe)."""
     from argparse import Namespace
     from . import retrain
     from .selflabel import self_samples
@@ -536,7 +537,7 @@ def colab_retrain_fn(root, models_dir, frames_dir, photos_dir=None, gold_dir=Non
         sid = photos["snapshot"]
         a = Namespace(root=root, gold_dir=gold_dir, epochs=epochs, batch_size=4, patience=4,
                       workers=workers, max_batches=None, cooldown_epochs=cooldown_epochs,
-                      rfs_thresh=rfs_thresh, paste_balance=paste_balance)
+                      rfs_thresh=rfs_thresh, paste_balance=paste_balance, hide_p=hide_p)
         base, gsamps, gold, kwargs = retrain._data(a, log)
         if noise_floor and gsamps:
             missing = retrain.noise_progress(models_dir, retrain.recipe_of(kwargs, training_set=sid),

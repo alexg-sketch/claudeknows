@@ -1,5 +1,46 @@
 # Progress log
 
+## 2026-12-11
+**This includes everything from PRs #55, #57, #58, #59, #60, #61, #62, #63, #64, #65, #66, #67, #68, #69, #70, #71, #72,
+#73, #74, #75, #76, #77, #78, #79, #80 and #81.** Merging this one is enough; the others will close automatically.
+(#81, the newest, already contained all the others, so today's branch started from it.) `main` already contains
+everything the roadmap marked as done up to 29b and the gold-set notebook; the rest (29c-29m, the 11-19 resume fix, the
+research notes up to 2026-12-09, and today's 29n) comes in with this PR.
+
+**Done: task 29n, teach the detector partly hidden objects (off by default)**
+- Why: in your rooms and in the "partly hidden" videos, objects are often half behind something. In training, nothing
+  ever covers part of an object (even pasted objects are placed so they don't overlap), so the model never practises it.
+- Now: `python -m claudeknows.detector train ... --hide-p 0.3` paints, in 30% of the training photos, one random patch
+  (random noise, or one flat colour) over part of some objects: each object of at least 32 pixels has a 50% chance,
+  and the patch covers 10-35% of it (never more than 40%), always fully inside the object's box. Boxes are not
+  changed. Objects smaller than 32 pixels (e.g. far keys) are never touched, so the model is never asked to find
+  something that was painted away. Training photos only; validation, test and gold photos are never changed.
+- New "partly hidden" view in `detector report`: the same test photos with a grey patch over a quarter of every
+  object (32+ pixels), placed the same way every run. It prints the score overall and per object, and how much lower
+  it is than on the normal photos. `detector compare --change hide` shows it too, per object.
+- Spatial notebook: new optional step **6f** (only with `RUN_EXPERIMENTS = True`) trains a copy with `--hide-p 0.3`
+  and compares it with step 5's model. Its last line says whether to turn it on: only if the partly hidden view
+  clearly improves, validation does not drop and keys do not drop by more than 2 points on the normal photos.
+- Learning loop: `retrain --hide-p 0.3` and `colab_retrain_fn(hide_p=0.3)` can use it. It counts as a new recipe only
+  when on, so your saved noise floor stays valid while it is off. Old resume files still load, and "Run all again after
+  a disconnect" gives the same model as an unbroken run.
+- Tests: 14 new (off = exactly today's training; painted pixels only inside boxes of 32+ px, at most 40% of a box, a
+  20 px box never touched, boxes/labels unchanged; a background-only photo passes through; save/restore of the random
+  draws; the fixed grey view is identical every time; tiny training run, report lines, compare rows, decision rule,
+  recipe and retrain flags, notebook step 6f; a disconnect mid-run gives the same final model). All 259 tests pass
+  (1 skipped).
+
+**Next**
+- 29o (one experiment per Colab session, resumable, with a fair "helped" test), then 29p (stop when Colab gives no
+  GPU), 29q, 29r and 29s.
+
+**For Alex to decide**
+- Nothing blocking. `RUN_EXPERIMENTS = True` now means five extra trainings (about 4-5 hours), more than a free Colab
+  session reliably gives; 29o (next) will spread them over several sessions. Until then, leave it off.
+- There are now 26 open pull requests waiting. This one contains all of them, so merging just this one clears the queue.
+- Authorship check: every commit on main and on this branch is by Claude or Alex (GitHub web-merges by "GitHub"), so
+  running the notebooks is fine.
+
 ## 2026-12-09
 **This includes everything from PRs #55, #57, #58, #59, #60, #61, #62, #63, #64, #65, #66, #67, #68, #69, #70, #71, #72,
 #73, #74, #75, #76, #77, #78, #79 and #80.** Merging this one is enough; the others will close automatically. (#80,
