@@ -86,3 +86,19 @@ def test_learning_loop_notebook_runs_loop_and_asks_questions_last():
              for l in code.splitlines()]
     compile("\n".join(lines), "notebook", "exec")
     assert "git add" not in code and "git push" not in code
+
+
+def test_discover_notebook_uses_real_functions_and_no_personal_data():
+    nb = json.loads((NB.parent / "discover_room.ipynb").read_text())
+    assert nb["nbformat"] == 4
+    code = "\n".join("".join(c["source"]) for c in nb["cells"] if c["cell_type"] == "code")
+    from claudeknows import discover
+    for name in ("owl_objects", "siglip_model", "vocabulary", "open_images_names", "photo_list",
+                 "discover", "save_report", "summary_lines"):
+        assert f"discover.{name}(" in code and hasattr(discover, name)
+    assert "claudeknows_models/discovery" in code.replace('{MODELS}', 'claudeknows_models')
+    assert "detector train" not in code and "retrain" not in code  # a report only
+    lines = [l[:len(l) - len(l.lstrip())] + "pass" if l.lstrip().startswith(("!", "%")) else l
+             for l in code.splitlines()]
+    compile("\n".join(lines), "notebook", "exec")
+    assert "git add" not in code and "git push" not in code
