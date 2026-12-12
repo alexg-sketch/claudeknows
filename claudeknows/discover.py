@@ -280,9 +280,12 @@ def photo_list(folder, max_photos=MAX_PHOTOS):
 
 
 def discover(photos, find, embed_images, embed_texts, names, scale=100.0, same=SAME_OBJECT,
-             log=print, **filter_kw):
+             library=None, log=print, **filter_kw):
     """Find, group and name the objects in `photos` (paths). Returns a list of
-    object dicts, most-seen first; background-looking ones last."""
+    object dicts, most-seen first; background-looking ones last.
+
+    With a `library` (library.load_library, phase 2) each object's name guesses
+    are merged half and half with the names of its closest internet photos."""
     sightings, crops = [], []
     for n, p in enumerate(photos):
         with Image.open(p) as im:
@@ -303,9 +306,19 @@ def discover(photos, find, embed_images, embed_texts, names, scale=100.0, same=S
     means /= np.linalg.norm(means, axis=1, keepdims=True)
     name_vecs = embed_texts([PROMPT.format(n) for n in names])
     guesses = guess_names(means, name_vecs, names, k=3, scale=scale)
+    photo = None
+    if library is not None:
+        from .library import combine, photo_match
+        photo = photo_match(means, library)
     objects = []
-    for g, guess in zip(groups, guesses):
+    for n, (g, guess) in enumerate(zip(groups, guesses)):
         best = max(g, key=lambda i: sightings[i]["score"])
+        extra = {}
+        if photo is not None:
+            merged, agree = combine(guess, photo[n][0])
+            extra = {"name_guesses": guess, "photo_guesses": photo[n][0], "matches": photo[n][1],
+                     "agree": agree}
+            guess = merged
         top = guess[0][0]
         objects.append({
             "seen_in": len({sightings[i]["photo"] for i in g}),
@@ -315,6 +328,8 @@ def discover(photos, find, embed_images, embed_texts, names, scale=100.0, same=S
             "best": sightings[best],
             "sightings": [sightings[i] for i in sorted(g, key=lambda i: -sightings[i]["score"])],
             "_crop": crops[best],
+            "_vec": means[n],
+            **extra,
         })
     objects.sort(key=lambda o: (o["background"], -o["seen_in"], -o["best"]["score"]))
     for i, o in enumerate(objects, 1):
@@ -322,8 +337,9 @@ def discover(photos, find, embed_images, embed_texts, names, scale=100.0, same=S
     return objects
 
 
-def save_report(objects, out_dir, title="What's in my room?", walk=""):
-    """Write report.html (pictures inside the page) and objects.json. Returns the html path."""
+def save_report(objects, out_dir, title="What's in my room?", walk="", library=None):
+    """Write report.html (pictures inside the page) and objects.json. Returns the html path.
+    With the `library` used in `discover`, each card also shows its 3 closest internet photos."""
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     things = [o for o in objects if not o["background"]]
@@ -335,10 +351,16 @@ def save_report(objects, out_dir, title="What's in my room?", walk=""):
         guesses = "".join(f"<li>{html.escape(n)} <span>{p:.0f}%</span></li>" for n, p in o["guesses"])
         tag = (f"<b class='known'>already known: {html.escape(o['known_as'])}</b>" if o["known_as"]
                else "<b class='bg'>looks like background</b>" if o["background"] else "")
+        web = ""
+        if library is not None and o.get("matches"):
+            web = "<div class='web'>" + "".join(
+                f"<img title='{html.escape(library['labels'][j])}' src='data:image/jpeg;base64,"
+                f"{base64.b64encode(library['thumbs'][j]).decode()}'>" for j in o["matches"]) + \
+                "<br><small>closest internet photos</small></div>"
         cards.append(
             f"<div class='card{' dim' if o['background'] else ''}'><div class='pics'>"
             f"<img src='{data_url(thumb(o['_crop']))}' alt='object {o['id']}'>"
-            f"<img src='{data_url(ctx)}' alt='where it was'></div>"
+            f"<img src='{data_url(ctx)}' alt='where it was'>{web}</div>"
             f"<p class='n'>#{o['id']} · seen in {o['seen_in']} photo{'s' if o['seen_in'] != 1 else ''}</p>"
             f"{tag}<ol>{guesses}</ol></div>")
     page = f"""<!DOCTYPE html><html><head><meta charset='utf-8'><title>{html.escape(title)}</title>
@@ -347,6 +369,7 @@ def save_report(objects, out_dir, title="What's in my room?", walk=""):
 .card{{border:1px solid #ddd;border-radius:8px;padding:12px}}.dim{{opacity:.55}}
 .pics{{display:flex;gap:8px;align-items:flex-start}}.pics img{{max-height:160px;border-radius:4px}}
 .n{{margin:8px 0 4px;color:#555}}ol{{margin:4px 0;padding-left:20px}}li span{{color:#777}}
+.web img{{max-height:56px;margin:1px}}.web small{{color:#777}}
 .known{{color:#0a7d27}}.bg{{color:#888}}</style></head><body>
 <h1>{html.escape(title)}</h1>
 <p>{html.escape(walk)}: {len(things)} distinct things found ({len(known)} the detector already knows),
