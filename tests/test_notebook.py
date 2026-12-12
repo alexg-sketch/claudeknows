@@ -102,3 +102,34 @@ def test_discover_notebook_uses_real_functions_and_no_personal_data():
              for l in code.splitlines()]
     compile("\n".join(lines), "notebook", "exec")
     assert "git add" not in code and "git push" not in code
+
+
+def _code(name):
+    nb = json.loads((NB.parent / name).read_text())
+    assert nb["nbformat"] == 4
+    code = "\n".join("".join(c["source"]) for c in nb["cells"] if c["cell_type"] == "code")
+    lines = [l[:len(l) - len(l.lstrip())] + "pass" if l.lstrip().startswith(("!", "%")) else l
+             for l in code.splitlines()]
+    compile("\n".join(lines), name, "exec")
+    assert "git add" not in code and "git push" not in code
+    return code
+
+
+def test_daily_discovery_notebook_uses_real_functions():
+    code = _code("daily_discovery.ipynb")
+    from claudeknows import daily, discover, library
+    for mod, names in ((daily, ("new_footage", "process_objects", "mark_processed", "guess_accuracy",
+                                "load_questions", "answer", "question_text")),
+                       (library, ("build_library", "load_library", "credits")),
+                       (discover, ("owl_objects", "siglip_model", "discover", "save_report"))):
+        for n in names:
+            assert hasattr(mod, n) and f"{mod.__name__.split('.')[-1]}.{n}(" in code
+    assert "object_memory" in code and "robot_footage" in code
+
+
+def test_grow_notebook_uses_real_functions_and_never_overwrites_detector():
+    code = _code("grow_detector.ipynb")
+    from claudeknows import export_pi, grow
+    assert "grow.grow(" in code and hasattr(grow, "grow")
+    assert "export_pi.export(" in code and hasattr(export_pi, "export")
+    assert "detector.pt" not in code  # only my_things/ is written
