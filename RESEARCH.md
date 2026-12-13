@@ -3,6 +3,107 @@
 Daily notes from the research advisor. The dev routine reads the roadmap tasks tagged
 `[research YYYY-MM-DD]`; this file holds the reasoning and sources behind them.
 
+## 2026-12-13
+
+**Summary.** Twenty-eight pull requests are open. Two of them are the newest, and they are separate lines of work. **#82** (dev,
+12-11) contains every earlier dev and research PR. **#83** (Alex's project thread, 12-12) adds the new north star, "open-world
+discovery": `discover.py`, `library.py`, `memory.py`, `daily.py`, `grow.py` and the Pi scripts. #83 is built on `main` and does
+**not** contain #82. I tried merging the two: they **conflict** in `ROADMAP.md` and `tests/test_notebook.py`. A merge with code
+conflicts is not something a research run should do, so I started from #82. Nothing new or permissive came out in detectors or depth
+models since 12-09. So today I studied the part of #83 that works without Alex watching: deciding **"this is the same thing I saw
+before"** from a picture fingerprint. Today `daily.process_objects` counts a sighting as a known object, without asking, when its SigLIP
+fingerprint is at least 0.92 similar to one stored view (`memory.recognise` takes the single nearest view). That sighting is then
+added to memory and later becomes a **training box** in `grow.py` (30+ confirmed photos). It is the same self-labelling risk the 10-12
+design rules guard against, but with no second labeller and no audit. Two findings matter. (1) A November 2026 study of near-identical
+objects found that comparing the **two best candidates** (a margin), instead of a fixed cut-off on the best one, cut false acceptances
+of unknown objects from 21.6% to 7.7%. (2) Studies of "is it the same physical object?" search find that **self-supervised
+fingerprints (DINOv2)** are stronger than text-trained ones (CLIP/SigLIP) for near-identical items. SigLIP learns "what kind of
+thing", which is right for naming but blurs "my bottle" vs "another bottle". **No roadmap change today.** The tasks these findings
+lead to belong next to tasks 30-35, which exist only in #83. Adding them here would add a third conflict. They are written below,
+ready to be added by the first research run after #83 is merged.
+
+### Recommendations (to add as tasks once #83 is in `main`)
+
+**1. Auto-count a sighting only when the best match clearly beats the runner-up, and audit a few auto-counts (small effort, low risk).**
+- What: `memory.recognise(vec)` returns the best owner, its similarity, and `margin` = best similarity minus the best similarity of any
+  *other* owner (the IGNORE owner counts as an owner). `daily.process_objects` counts a sighting without asking only if
+  `sim >= SURE (0.92)` **and** `margin >= SURE_MARGIN` (start 0.04). Otherwise it becomes an "Is this your X?" question as today. Also,
+  one in ten auto-counted sightings (seeded, at most 2 per day, inside the 15-question cap) is asked anyway as an **audit question**,
+  marked `"audit": true`. A "no" removes that sighting and its stored fingerprint, and the morning summary shows "auto-count checks:
+  N right of M". `grow.py` uses only owners whose audit "no" rate is at most 20% once they have 5 or more audits. Log every decision's
+  `sim` and `margin` in the question/sighting record so the cut-offs can be tuned later from Alex's answers.
+- Why here: auto-counted sightings skip Alex and go straight into training photos for `my_things.pt`. A single nearest-view cut-off
+  has two known failure modes. Two similar objects (two bottles, two pairs of trainers) both clear 0.92. And each wrong auto-count adds
+  its fingerprint to memory, so the next wrong match becomes easier (drift). The margin rule is the standard fix in instance retrieval
+  (it is Lowe's ratio-test idea applied to whole objects). The audit is the 10-12 rule "a fixed check that the loop cannot change",
+  applied to the new loop.
+- Expected gain: far fewer wrong objects in `grow.py`'s training data. The Doppeldwarf study saw false acceptances fall about 3x. Cost:
+  a few more questions per day (still capped at 15). Effort: ~40 lines + tests. Licence: own code.
+- Tests: two stored owners at 0.93 and 0.92 -> asked (margin 0.01); one at 0.95 and the next at 0.80 -> auto-counted; the IGNORE owner
+  as the runner-up blocks an auto-count; the audit sample is reproducible with a seed and respects the cap; an audit "no" removes the
+  stored fingerprint.
+
+**2. Measure whether a DINOv2 "identity" fingerprint groups and recognises Alex's objects better than SigLIP (measure first, medium effort).**
+- What: keep SigLIP for **naming** and the internet photo library (text matching needs it). Add `facebook/dinov2-small` (ViT-S/14, 22M
+  parameters, Apache-2.0, ~90 MB, CLS token, L2-normalised, crops resized to 224) as a second fingerprint, stored next to the SigLIP
+  one in memory and in questions. Do not change any decision yet. After about two weeks of answers, a report cell in
+  `daily_discovery.ipynb` uses Alex's answers as ground truth ("yes"/typed name = same owner, "not a thing"/different name = not).
+  For each fingerprint, and for their average, it reports: how often the nearest stored view has the right owner (top-1), and the
+  share of wrong auto-counts at the cut-off that gives the same number of auto-counts. Switch `recognise` and `group_sightings` to the
+  better fingerprint only if top-1 improves by at least 5 points on 50+ answered objects (Alex's choice; see below).
+- Why here: everything in phases 3-4 depends on "same physical object" decisions. The evidence says self-supervised fingerprints
+  are better at exactly this. In the Doppeldwarf study, frozen DINOv2 got 93.1% top-1 on near-identical statues, against ~83% for CLIP,
+  and lost less accuracy as the pool of candidates grew. The 2026 EPIC-Kitchens object re-identification study used household objects
+  filmed by a moving camera, like Alex's walks; its best pipeline combined DINOv2 with CLIP fingerprints. But CVPR 2025's ILIAS
+  benchmark found SigLIP *better* than DINOv2 overall on many kinds of objects. So the answer depends on the data, and Alex's own
+  answers are the only fair judge.
+- Cost: one extra small model pass per crop (seconds per walk on a T4). Risk: none to decisions until the switch. Licence: DINOv2 code
+  and weights Apache-2.0. Do **not** use DINOv3 (see below).
+
+### Considered but not recommended
+- **DINOv3 fingerprints:** a little better than DINOv2 in the studies, but released under Meta's own "DINOv3 License", not Apache.
+  Commercial use is allowed, but it has trade-control and military-use limits, an indemnity, termination with forced deletion, and
+  pass-on duties. Not worth the legal question for a small gain.
+- **SAM 3 masks + feature fusion + re-ranking (the EPIC-Kitchens pipeline):** +7.5 mAP there, but it is a heavy pipeline (SAM 3 under
+  its own licence, several models per crop) for the free Colab tier. Revisit only if recommendation 2 shows fingerprints are the
+  bottleneck.
+- **Keypoint re-checking (LightGlue/LoFTR) of the best candidates:** +3-4 points top-1 in Doppeldwarf, but it adds a model and
+  complexity. The margin rule gets most of the safety for free.
+- **New detectors / depth:** nothing new and permissive since 12-09. RF-DETR N-L stays the Apache-2.0 option. Ultralytics' YOLO26
+  (and its new depth variants) are AGPL-3.0, which is not OK for closed commercial use.
+
+### For Alex to decide
+- **The two newest PRs conflict.** #82 (all the dev and research work since 11-19) and #83 (discover anything) both change
+  `ROADMAP.md` and `tests/test_notebook.py`, so after you merge one, GitHub will say the other "has conflicts". Easiest path:
+  merge this PR (it includes #82), then ask Claude in your project thread to "update PR #83 with main and fix the conflicts"; after
+  that, #83 can be merged normally.
+- **SigLIP 2 instead of SigLIP** for naming and the internet library (`google/siglip2-base-patch16-224`, Apache-2.0, same size). The
+  SigLIP 2 paper reports better zero-shot naming and retrieval than SigLIP across the board, with the biggest gains at this B/16 size.
+  It is a model choice made in your thread, so it is your call. If yes: it must be given `max_length=64` explicitly (its tokenizer
+  does not set it, and without it text matching silently breaks), and the internet library must be rebuilt once (fingerprints from
+  different models cannot be mixed).
+- **Switching fingerprints** (recommendation 2), once the comparison has numbers.
+- Still open from earlier: moving 29q/29s before 29o (12-09); hard photos in the gold set (11-26); RF-DETR / DEIMv2 (10-16); Depth
+  Anything V3 Small (10-19); SAM 3 as a third labeller (11-07).
+
+### Sources
+- Repo: PR #83 branch `claude/project-thread-epgupl`: `claudeknows/memory.py` (`RECOGNISE = 0.85`, `recognise` = single nearest
+  view), `claudeknows/daily.py` (`SURE = 0.92`, auto-counted sightings added to memory), `claudeknows/discover.py` (`SAME_OBJECT = 0.88`,
+  `SIGLIP_MODEL = google/siglip-base-patch16-224`), `claudeknows/grow.py`. Merge test of #82 + #83: conflicts in `ROADMAP.md`,
+  `tests/test_notebook.py`.
+- Kargin, Which Dwarf Is This? Doppeldwarf-306 and Near-Identical Instance Retrieval (Nov 2026; DINOv2 93.1% top-1, margin rejection
+  21.6% -> 7.7%): https://arxiv.org/abs/2611.27490v1 and code (MIT) https://github.com/turhancan97/doppeldwarf-306
+- Klepachevskyi et al., Zero-Shot Object Re-Identification in Egocentric Kitchen Videos via Multi-Stage SAM3 Feature Fusion (May 2026;
+  52.8% vs 45.3% mAP, fuses SAM3 + DINOv2 + CLIP): https://arxiv.org/abs/2605.26383
+- Kordopatis-Zilos et al., ILIAS: Instance-Level Image retrieval At Scale (CVPR 2025): https://vrg.fel.cvut.cz/ilias/ and
+  https://openaccess.thecvf.com/content/CVPR2025/html/Kordopatis-Zilos_ILIAS_Instance-Level_Image_retrieval_At_Scale_CVPR_2025_paper.html
+- Tschannen et al., SigLIP 2 (2025): https://arxiv.org/abs/2502.14786 ; model card (Apache-2.0)
+  https://huggingface.co/google/siglip2-base-patch16-224 ; transformers docs (padding="max_length", max_length=64, lowercase):
+  https://huggingface.co/docs/transformers/model_doc/siglip2 ; missing-padding failure report:
+  https://mixpeek.com/guides/why-siglip-2-text-to-image-search-results-are-bad
+- DINOv3 License: https://ai.meta.com/resources/models-and-libraries/dinov3-license
+- Detector licences: https://github.com/roboflow/rf-detr ; https://playground.roboflow.com/models/ultralytics/yolo26
+
 ## 2026-12-09
 
 **Summary.** Twenty-four pull requests are open. The newest, #79 (research 12-08), already contains all the others (#78 back to
