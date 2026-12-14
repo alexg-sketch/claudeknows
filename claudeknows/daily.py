@@ -28,7 +28,7 @@ from PIL import Image
 from .discover import context_view, crop, plain, thumb
 from .memory import IGNORE, ObjectMemory, clean_name
 
-QUESTIONS_PER_DAY = 15
+QUESTIONS_PER_DAY = 40
 SURE = 0.92            # this close to a named object: counted without asking
 MAX_SIGHTINGS = 8      # photos kept per object per day (for training later)
 MAX_SKIPS = 3          # a question skipped this often is dropped
@@ -105,7 +105,8 @@ def process_objects(objects, mem, store, unit, day=None, per_day=QUESTIONS_PER_D
     store = Path(store)
     day = day or time.strftime("%Y-%m-%d")
     qs = load_questions(store)
-    next_id = max([q["id"] for q in qs], default=0) + 1
+    counter = _read(store / "counter.json", {"next_id": 1})  # ids are never reused
+    next_id = max([q["id"] for q in qs] + [counter["next_id"] - 1], default=0) + 1
     stats = {"recognised": 0, "ignored": 0, "asked": 0, "dropped": 0}
     candidates = []
     for o in objects:
@@ -126,8 +127,8 @@ def process_objects(objects, mem, store, unit, day=None, per_day=QUESTIONS_PER_D
         qid = next_id
         next_id += 1
         with Image.open(o["best"]["photo"]) as im:
-            ctx = context_view(im.convert("RGB"), o["best"]["box"], side=360)
-        thumb(o["_crop"], 240).save(qdir / f"{qid}_object.jpg", quality=85)
+            ctx = context_view(im.convert("RGB"), o["best"]["box"], side=720)
+        thumb(o["_crop"], 480).save(qdir / f"{qid}_object.jpg", quality=85)  # big enough for a phone
         ctx.save(qdir / f"{qid}_where.jpg", quality=85)
         guesses = [g[0] for g in o["guesses"]]
         if owner and owner not in guesses:
@@ -139,10 +140,11 @@ def process_objects(objects, mem, store, unit, day=None, per_day=QUESTIONS_PER_D
                    "vec": [round(float(v), 5) for v in o["_vec"]], "skips": 0})
         stats["asked"] += 1
     stats["dropped"] = max(0, len(candidates) - room)
+    _write(store / "counter.json", {"next_id": next_id})
     save_questions(store, qs)
     mem.save()
     log(f"{unit}: {stats['recognised']} recognised, {stats['asked']} new questions, "
-        f"{stats['ignored']} ignored, {stats['dropped']} left for another day")
+        f"{stats['ignored']} ignored, {stats['dropped']} less-seen ones not asked")
     return stats
 
 
@@ -197,3 +199,57 @@ def guess_accuracy(store):
     rows = [json.loads(l) for l in p.read_text().splitlines() if l.strip()]
     named = [r for r in rows if r["kind"] in ("yes", "name") and r["guesses"]]
     return sum(1 for r in named if clean_name(r["guesses"][0]) == r["name"]), len(named)
+
+
+# ---------------------------------------------------------------- phone quiz
+QUIZ_FILE = "claudeknows_quiz.json"       # the quiz page searches Drive for this name
+ANSWERS_PREFIX = "claudeknows_answers_"   # the quiz page saves claudeknows_answers_<quiz time>_<question id>.json
+APPLIED = ".applied"
+
+
+def write_phone_quiz(store, lib=None):
+    """Save the open questions as one small file the phone quiz page reads (no pictures inside:
+    the page loads each question's pictures from the `questions/` folder as it shows it).
+    The closest internet photos are saved there too, as <id>_web<k>.jpg. Returns the path."""
+    store = Path(store)
+    qdir = store / "questions"
+    qdir.mkdir(parents=True, exist_ok=True)
+    out = []
+    for q in load_questions(store):
+        web = []
+        for k, j in enumerate(q.get("matches", []) if lib else []):
+            name = f"{q['id']}_web{k}.jpg"
+            if not (qdir / name).exists():
+                (qdir / name).write_bytes(lib["thumbs"][j])
+            web.append(name)
+        out.append({"id": q["id"], "text": question_text(q), "guesses": q["guesses"],
+                    "percent": q.get("percent", []), "seen_in": q["seen_in"], "walk": q["walk"],
+                    "object": f"{q['id']}_object.jpg", "where": f"{q['id']}_where.jpg", "web": web})
+    quiz = {"made": time.strftime("%Y-%m-%d %H:%M"), "answers_prefix": ANSWERS_PREFIX,
+            "questions": out}
+    path = store / QUIZ_FILE
+    _write(path, quiz)
+    return path
+
+
+def apply_phone_answers(store, mem=None, log=print):
+    """Apply every answers file the quiz page saved, then mark it applied. Returns how many answers."""
+    store = Path(store)
+    mem = mem or ObjectMemory(store)
+    n = 0
+    for f in sorted(store.glob(f"{ANSWERS_PREFIX}*.json")):
+        try:
+            rows = json.loads(f.read_text())
+        except json.JSONDecodeError:
+            log(f"Could not read {f.name}; left as it is.")
+            continue
+        for r in rows.get("answers", rows) if isinstance(rows, dict) else rows:
+            try:
+                answer(store, int(r["id"]), r["kind"], r.get("name"), mem=mem)
+                n += 1
+            except (KeyError, ValueError, TypeError):
+                log(f"Skipped an answer I could not read in {f.name}: {r}")
+        f.rename(f.with_name(f.name + APPLIED))
+    if n:
+        log(f"Applied {n} answer(s) from your phone.")
+    return n
