@@ -13,7 +13,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from .frames import MAX_SIDE, VIDEO_EXTS, extract_frames
+from .frames import BEST_OF, DETECT_SIDE, MAX_SIDE, VIDEO_EXTS, extract_frames
 
 MANIFEST = "manifest.json"
 HASH_SIZE = 8  # 8x8 difference hash = 64 bits
@@ -74,9 +74,12 @@ def load_manifest(out_dir):
 
 
 def import_walks(walks_dir, out_dir, fps=2.0, max_distance=4, backend="auto",
-                 max_side=MAX_SIDE):
+                 max_side=DETECT_SIDE, best_of=BEST_OF):
     """Process every NEW video in `walks_dir`. Returns a list of per-video dicts
-    (name, kept, blurry, duplicates). Missing/empty folder -> empty list."""
+    (name, kept, blurry, duplicates). Missing/empty folder -> empty list.
+
+    Frames are kept at detection size (`DETECT_SIDE`, like every other detection photo;
+    never enlarged), each the sharpest of `best_of` neighbouring frames (task 29i)."""
     walks_dir, out_dir = Path(walks_dir), Path(out_dir)
     if not walks_dir.is_dir():
         return []
@@ -90,17 +93,35 @@ def import_walks(walks_dir, out_dir, fps=2.0, max_distance=4, backend="auto",
             continue
         frames_dir = out_dir / v.stem
         _, blurry = extract_frames(v, frames_dir, fps=fps, backend=backend,
-                                   max_side=max_side)
+                                   max_side=max_side, best_of=best_of)
         kept, dups = drop_near_duplicates(frames_dir.glob("*.jpg"), max_distance)
         info = {"name": v.name, "kept": len(kept), "blurry": blurry,
                 "duplicates": dups}
-        manifest["videos"][fp] = {**info, "frames_dir": v.stem}
+        manifest["videos"][fp] = {**info, "frames_dir": v.stem, "max_side": max_side,
+                                  "best_of": best_of}
         out_dir.mkdir(parents=True, exist_ok=True)
         tmp = out_dir / (MANIFEST + ".tmp")
         tmp.write_text(json.dumps(manifest, indent=1))
         tmp.replace(out_dir / MANIFEST)  # safe against a Colab disconnect
         results.append(info)
     return results
+
+
+def small_frame_walks(out_dir):
+    """Names of walk folders imported before task 29i (2026-11-22), whose frames are stored
+    at the old 256 px classifier size. They keep their frames (labels and Alex's answers
+    point to them). Told apart by a manifest entry without "max_side" whose first frame
+    is no bigger than `MAX_SIDE`."""
+    out_dir = Path(out_dir)
+    old = []
+    for entry in load_manifest(out_dir)["videos"].values():
+        if "max_side" in entry:
+            continue
+        first = sorted((out_dir / entry.get("frames_dir", "")).glob("*.jpg"))[:1]
+        img = cv2.imread(str(first[0])) if first else None
+        if img is not None and max(img.shape[:2]) <= MAX_SIDE:
+            old.append(entry["frames_dir"])
+    return sorted(old)
 
 
 def main(argv=None):
@@ -110,8 +131,13 @@ def main(argv=None):
     ap.add_argument("out_dir")
     ap.add_argument("--fps", type=float, default=2.0)
     ap.add_argument("--max-distance", type=int, default=4)
+    ap.add_argument("--max-side", type=int, default=DETECT_SIDE,
+                    help="longest side of the saved frames (never enlarged)")
+    ap.add_argument("--best-of", type=int, default=BEST_OF,
+                    help="keep the sharpest of this many neighbouring frames (1 = off)")
     a = ap.parse_args(argv)
-    res = import_walks(a.walks_dir, a.out_dir, a.fps, a.max_distance)
+    res = import_walks(a.walks_dir, a.out_dir, a.fps, a.max_distance,
+                       max_side=a.max_side, best_of=a.best_of)
     if not res:
         print("No new walk videos.")
     for r in res:

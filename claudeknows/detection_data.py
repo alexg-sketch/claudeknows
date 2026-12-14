@@ -34,10 +34,9 @@ from PIL import Image
 from torch.utils.data import Dataset
 
 from . import openimages
-from .frames import PHOTO_EXTS
+from .frames import DETECT_SIDE, PHOTO_EXTS  # DETECT_SIDE lives in frames.py (re-exported here)
 from .objects import OBJECT_NAMES, _group_of, import_own, split_by_group
 
-DETECT_SIDE = 960  # whole photos are kept bigger than classifier crops: far objects are small
 MIN_BOX_SIDE = 0.03  # ignore Open Images boxes thinner than 3% of the photo
 TOGETHER = "together"
 DISTANCE = "distance"
@@ -228,7 +227,7 @@ def import_distance(drive_dir, root="data/detection", log=print):
 def import_own_detection(drive_dir, root="data/detection", fps=2.0, backend="auto", log=print):
     """Bring in Alex's footage: per-object folders, `together/` and `distance/`.
 
-    Missing or empty folders are fine. Frames are kept at 640 px. Everything
+    Missing or empty folders are fine. Frames are kept at DETECT_SIDE (960 px). Everything
     new is "pending" until auto-boxed. Returns a summary dict per folder.
     """
     summary = import_own(drive_dir, root, FOLDERS + (NEGATIVE,), fps=fps, backend=backend,

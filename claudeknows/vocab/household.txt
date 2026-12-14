@@ -1,0 +1,244 @@
+# Everyday things found in a home, one per line. Used as name guesses by
+# claudeknows.discover. Lines starting with # are ignored.
+# --- the three objects the detector already knows
+water bottle
+bottle
+keys
+key
+keychain
+shoe
+sneaker
+boot
+sandal
+slipper
+# --- kitchen and drink
+mug
+cup
+glass
+wine glass
+can
+soda can
+plate
+bowl
+fork
+spoon
+knife
+chopsticks
+cutting board
+pan
+pot
+kettle
+toaster
+microwave
+blender
+coffee maker
+refrigerator
+oven
+stove
+sink
+faucet
+dish rack
+sponge
+dish soap
+paper towel
+trash can
+lunch box
+food container
+jar
+cereal box
+fruit
+apple
+banana
+orange
+bread
+snack bag
+thermos
+straw
+# --- desk and electronics
+laptop
+computer monitor
+keyboard
+computer mouse
+mouse pad
+phone
+smartphone
+tablet
+headphones
+earbuds
+earbuds case
+charger
+charging cable
+power strip
+extension cord
+cable
+usb stick
+hard drive
+speaker
+microphone
+webcam
+camera
+game controller
+game console
+television
+remote control
+router
+printer
+calculator
+desk lamp
+lamp
+light bulb
+battery
+smartwatch
+watch
+clock
+alarm clock
+raspberry pi
+circuit board
+3d printer
+screwdriver
+pliers
+hammer
+wrench
+tape measure
+soldering iron
+# --- school and paper
+book
+notebook
+paper
+folder
+binder
+pen
+pencil
+marker
+highlighter
+eraser
+ruler
+scissors
+stapler
+tape
+glue stick
+sticky notes
+calendar
+envelope
+letter
+cardboard box
+box
+backpack
+pencil case
+# --- clothes and personal
+shirt
+t-shirt
+hoodie
+sweater
+jacket
+coat
+pants
+jeans
+shorts
+sock
+hat
+cap
+beanie
+scarf
+gloves
+belt
+tie
+glasses
+sunglasses
+wallet
+purse
+handbag
+umbrella
+towel
+hairbrush
+comb
+toothbrush
+toothpaste
+deodorant
+perfume
+lotion
+makeup
+mirror
+hair dryer
+razor
+tissue box
+medicine bottle
+# --- furniture and room
+chair
+office chair
+desk
+table
+bed
+pillow
+blanket
+sofa
+couch
+shelf
+bookshelf
+drawer
+dresser
+cabinet
+wardrobe
+closet
+coat hanger
+laundry basket
+basket
+bin
+rug
+curtain
+blinds
+picture frame
+poster
+painting
+plant
+potted plant
+flower
+vase
+candle
+fan
+heater
+air conditioner
+radiator
+light switch
+power outlet
+smoke detector
+door handle
+# --- sport, toys, hobby
+ball
+basketball
+soccer ball
+tennis ball
+skateboard
+bicycle
+helmet
+dumbbell
+yoga mat
+guitar
+keyboard instrument
+drum
+toy
+stuffed animal
+lego
+board game
+playing cards
+puzzle
+figurine
+trophy
+medal
+# --- pets and people
+person
+hand
+dog
+cat
+pet bed
+pet bowl
+# --- background (not objects): boxes guessed as these are shown last
+wall
+floor
+ceiling
+door
+window
+carpet
+shadow
+reflection
+light
