@@ -1,0 +1,100 @@
+# LaundryBotProto starter wiring, sheet 2 of 2: SIGNALS (Pi GPIO, camera, sensors)
+# Render:  wireviz hardware/signals.yml
+# GPIO numbers are BCM numbers (what Python uses). Pin numbers are the physical header positions.
+# Everything here runs at 3.3 V. Never connect 5 V or the battery to a GPIO pin.
+
+metadata:
+  title: LaundryBotProto wiring, sheet 2 of 2, signals
+
+options:
+  fontname: arial
+  bgcolor: WH
+
+connectors:
+  PI_CAM:
+    type: Raspberry Pi 5, CAM/DISP 0 port (22-pin)
+    pinlabels: [CSI]
+  CAM:
+    type: Raspberry Pi Camera Module 3 Wide (15-pin)
+    pinlabels: [CSI]
+  PI:
+    type: Raspberry Pi 5, 40-pin GPIO header
+    pins:      [1, 3, 5, 6, 7, 11, 13, 15, 16, 18, 22, 29, 31, 32, 33, 36, 37, 38, 40]
+    pinlabels: [3V3, GPIO2 SDA, GPIO3 SCL, GND, GPIO4, GPIO17, GPIO27, GPIO22, GPIO23, GPIO24, GPIO25,
+                GPIO5, GPIO6, GPIO12 PWM0, GPIO13 PWM1, GPIO16, GPIO26, GPIO20, GPIO21]
+  LOGIC:
+    type: 3.3 V and GND strip (perfboard or Pi proto HAT)
+    notes: One 3.3 V and one GND wire from the Pi, shared out to every sensor.
+    pinlabels: [3V3, GND]
+  DRV:
+    type: TB6612FNG dual motor driver (logic pins)
+    notes: 1.2 A per motor continuous, 3.2 A peak. Motor wires are on sheet 1.
+    pinlabels: [VCC, GND, PWMA, AIN1, AIN2, PWMB, BIN1, BIN2, STBY]
+  ENC_L:
+    type: Left motor encoder (JGA25-370 6-pin plug)
+    notes: Encoder powered at 3.3 V so its signals are safe for the Pi.
+    pinlabels: [ENC VCC, ENC GND, ENC A, ENC B]
+  ENC_R:
+    type: Right motor encoder (JGA25-370 6-pin plug)
+    pinlabels: [ENC VCC, ENC GND, ENC A, ENC B]
+  MON:
+    type: INA226 battery monitor (I2C pins)
+    notes: I2C address 0x40. Turn on I2C with sudo raspi-config.
+    pinlabels: [VCC, GND, SCL, SDA]
+  BUMP_L:
+    type: Left bumper microswitch (optional)
+    notes: Use the Pi's internal pull-up. Reads 0 when bumped.
+    pinlabels: [COM, 'NO']
+  BUMP_R:
+    type: Right bumper microswitch (optional)
+    pinlabels: [COM, 'NO']
+  CLIFF_L:
+    type: Left cliff sensor, TCRT5000 module (optional)
+    notes: Points down at the floor; spots stairs and edges.
+    pinlabels: [VCC, GND, D0]
+  CLIFF_R:
+    type: Right cliff sensor, TCRT5000 module (optional)
+    pinlabels: [VCC, GND, D0]
+
+cables:
+  W_CAM:
+    type: Pi 5 camera ribbon, 22-pin to 15-pin, 200 mm
+    wirecount: 1
+    colors: [WH]
+  W_LOGIC: {wirecount: 2, gauge: 22 AWG, length: 0.1, colors: [OG, BK]}
+  W_DRV:
+    type: Dupont jumpers
+    wirecount: 9
+    gauge: 24 AWG
+    length: 0.15
+    colors: [OG, BK, VT, BU, GN, VT, BU, GN, YE]
+  W_ENC_L: {wirecount: 4, gauge: 24 AWG, length: 0.25, colors: [OG, BK, YE, GN]}
+  W_ENC_R: {wirecount: 4, gauge: 24 AWG, length: 0.25, colors: [OG, BK, YE, GN]}
+  W_MON:   {wirecount: 4, gauge: 24 AWG, length: 0.15, colors: [OG, BK, WH, BU]}
+  W_BUMP:  {wirecount: 4, gauge: 24 AWG, length: 0.3,  colors: [BK, YE, BK, YE]}
+  W_CLIFF: {wirecount: 6, gauge: 24 AWG, length: 0.3,  colors: [OG, BK, WH, OG, BK, WH]}
+
+connections:
+  - [PI_CAM: [1], W_CAM: [1], CAM: [1]]
+  - [PI: [1, 6], W_LOGIC: [1, 2], LOGIC: [1, 2]]
+  # Motor driver
+  - [LOGIC: [1, 2], W_DRV: [1, 2], DRV: [1, 2]]
+  - [PI: [32, 29, 31, 33, 38, 40, 37], W_DRV: [3-9], DRV: [3-9]]
+  # Encoders
+  - [LOGIC: [1, 2], W_ENC_L: [1, 2], ENC_L: [1, 2]]
+  - [PI: [11, 13], W_ENC_L: [3, 4], ENC_L: [3, 4]]
+  - [LOGIC: [1, 2], W_ENC_R: [1, 2], ENC_R: [1, 2]]
+  - [PI: [15, 16], W_ENC_R: [3, 4], ENC_R: [3, 4]]
+  # Battery monitor (I2C)
+  - [LOGIC: [1, 2], W_MON: [1, 2], MON: [1, 2]]
+  - [PI: [5, 3], W_MON: [3, 4], MON: [3, 4]]
+  # Bumpers
+  - [LOGIC: [2], W_BUMP: [1], BUMP_L: [1]]
+  - [PI: [18], W_BUMP: [2], BUMP_L: [2]]
+  - [LOGIC: [2], W_BUMP: [3], BUMP_R: [1]]
+  - [PI: [22], W_BUMP: [4], BUMP_R: [2]]
+  # Cliff sensors
+  - [LOGIC: [1, 2], W_CLIFF: [1, 2], CLIFF_L: [1, 2]]
+  - [PI: [7], W_CLIFF: [3], CLIFF_L: [3]]
+  - [LOGIC: [1, 2], W_CLIFF: [4, 5], CLIFF_R: [1, 2]]
+  - [PI: [36], W_CLIFF: [6], CLIFF_R: [3]]
