@@ -1,0 +1,20 @@
+Id	Description	Qty	Unit	Designators
+1	Cable, 1 x 18 AWG	0.55	m	W1, W2, W3, W4, W5
+2	Cable, 2 x 18 AWG	0.3	m	W_BUCK, W_VM
+3	Cable, 2 x 22 AWG	0.4	m	W_ML, W_MR
+4	Cable, USB-C pigtail, 2 x 20 AWG	0.2	m	W_USBC
+5	Connector, 3S Li-ion 18650 pack with BMS, XT60, 11.1 V nominal, 12.6 V full, 2500 mAh or more, 2 pins	1		BAT
+6	Connector, Charging contacts (2 spring pins or copper pads on the back), 2 pins	1		CHG
+7	Connector, DC-DC buck converter, 6-24 V in, 5.1 V 5 A out, 4 pins	1		BUCK
+8	Connector, INA226 current/voltage sensor (R010 shunt), 2 pins	1		MON
+9	Connector, Inline blade fuse holder, 7.5 A fuse, 2 pins	1		F1
+10	Connector, Left motor, JGA25-370 12 V with Hall encoder, 2 pins	1		ML
+11	Connector, Lever connector, + bus (WAGO 221-413), 1 pins	1		BUSP
+12	Connector, Lever connector, - bus (WAGO 221-415), 1 pins	1		BUSN
+13	Connector, Raspberry Pi 5, USB-C power input, 2 pins	1		PI_PWR
+14	Connector, Right motor, JGA25-370 12 V with Hall encoder, 2 pins	1		MR
+15	Connector, Rocker power switch, 10 A 12 V DC, 2 pins	1		SW1
+16	Connector, Schottky diode SB560 (5 A, 60 V), 2 pins	1		D1
+17	Connector, TB6612FNG dual motor driver (power pins), 6 pins	1		DRV
+18	Wire, 18 AWG, BK	0.2	m	W_CHG
+19	Wire, 18 AWG, RD	0.4	m	W_CHG
