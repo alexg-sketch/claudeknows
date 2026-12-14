@@ -419,7 +419,8 @@ def train_detector(train_samples, epochs=10, batch_size=4, lr=None, pretrained=T
     validated, kept and saved (0 = off).
     `negatives` are background-only photos (no boxes); each epoch mixes in a fresh random
     pick of them, at most `neg_frac` (15%) of that epoch's photos. `stats`, if given,
-    is filled with the per-epoch validation mAP ("val_map"), the best epoch and the number of epochs run.
+    is filled with the per-epoch validation mAP ("val_map"), the best epoch, the number of epochs run,
+    the device that trained ("device": GPU name or "cpu") and whether mixed precision was on ("amp").
     `resume_path`: after every epoch the whole training state is saved there (temp file, then
     rename); if the file exists and was made with the same settings, training continues from
     the next epoch (random draws are restored too, but with `workers` > 0 the photo order may
@@ -663,7 +664,7 @@ def train_detector(train_samples, epochs=10, batch_size=4, lr=None, pretrained=T
         model.load_state_dict(ema.module.state_dict())
     if stats is not None:
         stats.update(val_map=val_history, best_epoch=best_epoch or len(history),
-                     epochs_run=len(history))
+                     epochs_run=len(history), device=device_name(device), amp=bool(amp))
         if cooldown_epochs > 0:
             stats["cooldown"] = {k: v for k, v in cool.items() if k != "run"}
         if rfs is not None:
@@ -695,6 +696,13 @@ def save_detector(model, path, history=(), extra=None):
     torch.save({"state_dict": model.state_dict(), "classes": list(OBJECT_NAMES),
                 "history": list(history), "image_size": [int(t.min_size[0]), int(t.max_size)],
                 **(extra or {})}, path)
+
+
+def device_name(device):
+    """Task 29p: the GPU's name (e.g. "Tesla T4") for a CUDA device, else "cpu"."""
+    if str(device).startswith("cuda") and torch.cuda.is_available():
+        return torch.cuda.get_device_name(torch.device(device))
+    return "cpu"
 
 
 def load_detector(path, device="cpu"):
@@ -1357,7 +1365,8 @@ def main(argv=None):
         save_detector(model, a.out, hist, extra={"train_stats": stats, "thresholds": cuts})
         if a.resume and os.path.exists(a.resume):  # only now: a crash before this keeps progress
             os.remove(a.resume)
-        print(f"saved {a.out} (best epoch {stats['best_epoch']} of {stats['epochs_run']} run)")
+        print(f"saved {a.out} (best epoch {stats['best_epoch']} of {stats['epochs_run']} run, "
+              f"trained on: {stats['device']})")
     else:
         model, classes = load_detector(a.checkpoint)
         results = predict_samples(model, test, tta=a.tta)

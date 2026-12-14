@@ -1,5 +1,55 @@
 # Progress log
 
+## 2026-12-14
+**This includes everything from PRs #55, #57-#85 (all 30 open pull requests), including #83 ("discover anything").**
+Merging this one is enough; the others will close automatically. Today's branch started from #85 (research 12-14), which
+already contained #82, #84 and everything older; I then merged #83 into it and fixed the clash the research notes warned
+about, so you no longer need to merge #83 separately or ask your project thread to fix conflicts. `main` already contains
+everything the roadmap marked as done up to 29b and the gold-set notebook; the rest (29c-29n, tasks 30-35 from #83, the
+research notes up to 12-14 and today's 29p) comes in with this PR.
+
+**Merging #83 in (what changed)**
+- `ROADMAP.md`: kept every task from both sides (29c-29s from the dev branch, 30-36 from #83; 29c-29e stay checked).
+- `tests/test_notebook.py`: kept both sides' tests.
+- The three new #83 notebooks (`discover_room`, `daily_discovery`, `grow_detector`) did not have the 29h "a failing step
+  stops Run all" helper, so the test that checks every notebook failed after the merge. They now have it: downloading
+  the code and installing libraries stop "Run all" with a plain message if they fail, like the other notebooks.
+
+**Done: task 29p, stop before training when Colab gave no GPU**
+- Why: on free Colab a GPU is not guaranteed. Before, the training notebooks only printed "GPU available: False" and
+  carried on, training for many hours on CPU (longer than the session lasts).
+- Now: `spatial_colab`, `learning_loop` and `grow_detector` (it trains too) stop in their very first cell, before
+  anything is downloaded or anything in Drive changes, with: "No GPU in this session ... Runtime -> Change runtime type
+  -> T4 GPU, then Run all. If Colab says you have reached its usage limits, try again tomorrow." With a GPU they print
+  its name and memory (e.g. "GPU: Tesla T4, 15.0 GB"). To run on CPU anyway, set `ALLOW_CPU = True` in that cell.
+- `try_spatial`, `gold_set`, `discover_room` and `daily_discovery` don't train, so they only print "No GPU: this
+  still works, just slower" and carry on.
+- Every trained model now records what trained it: `train_stats["device"]` (GPU name or "cpu") and
+  `train_stats["amp"]` (mixed precision on/off), saved in the checkpoint. `detector train` prints "trained on: ...",
+  and the learning-loop summary has a line "trained on: Tesla T4" (adds "(no mixed precision)" on CPU). The device is
+  not part of the "recipe", so your saved noise floor stays valid. Old checkpoints still load.
+- Tests: 5 new (training notebooks stop without a GPU and before the clone cell, print the GPU with one, run with
+  `ALLOW_CPU = True`; inference notebooks only warn; a tiny CPU training records "cpu" and no mixed precision and saves
+  it; old checkpoints load; device not in the recipe) and one new check in the retrain end-to-end test. All 292 tests pass (2 skipped).
+
+**Why 29p before 29o:** 29o (one experiment per Colab session) is large; 29p is small and protects it (without 29p a
+CPU-only session would use up an experiment slot). 29o is next.
+
+**Next**
+- 29o (one experiment per Colab session, resumable, fair "helped" test), then 29q, 29r, 29s.
+- After this PR is merged, the research routine will add its 12-13 and 12-14 tasks for the "discover anything" code
+  (safer automatic "same object" matches; mix original training photos back into grow runs; grow runs use the main
+  training recipe).
+
+**For Alex to decide**
+- Just merge this PR; it contains all 30 open ones, so the queue clears.
+- Still open from the research notes: SigLIP 2 instead of SigLIP for naming objects (12-13; would rebuild the internet
+  photo library once); moving 29q/29s before 29o (12-09).
+
+Authorship check (`git log --format='%h %an <%ae> | %cn <%ce> | %s'` on `main` and this branch): all commits by Claude
+(noreply@anthropic.com) or Alex (alexg-sketch, merged on GitHub). When you're ready, you can run the notebooks from `main`
+after merging.
+
 ## 2026-12-11
 **This includes everything from PRs #55, #57, #58, #59, #60, #61, #62, #63, #64, #65, #66, #67, #68, #69, #70, #71, #72,
 #73, #74, #75, #76, #77, #78, #79, #80 and #81.** Merging this one is enough; the others will close automatically.

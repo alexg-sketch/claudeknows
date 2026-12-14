@@ -432,6 +432,8 @@ def retrain(base, extra, gold_samps, models_dir, *, gold_manifest=None, init="co
                f"started from {'COCO weights (fresh)' if init == 'coco' else 'the current model'}"]
     if stats.get("self_box_usage"):
         summary.append(stats["self_box_usage"])
+    summary.append(f"trained on: {stats.get('device', 'unknown')}"
+                   + ("" if stats.get("amp") else " (no mixed precision)"))
     created = (gold_manifest or {}).get("created")
     result = {"name": name, "promoted": False, "decision": None, "summary": summary,
               "gold": None, "gold_created": created}

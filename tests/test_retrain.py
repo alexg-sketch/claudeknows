@@ -203,5 +203,6 @@ def test_retrain_end_to_end_tiny(tmp_path):
     assert not second["promoted"]
     assert any("not enough evidence" in line for line in second["summary"])
     assert "1 self-labelled" in second["summary"][0]
+    assert any(line.startswith("trained on: cpu") for line in second["summary"])  # task 29p
     assert retrain.load_versions(models)["current"] == first["name"]
     assert [r["candidate"] for r in retrain.load_gold_log(models)] == [second["name"]]
