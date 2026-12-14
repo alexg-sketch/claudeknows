@@ -19,9 +19,9 @@ connectors:
     pinlabels: [CSI]
   PI:
     type: Raspberry Pi 5, 40-pin GPIO header
-    pins:      [1, 3, 5, 6, 7, 11, 13, 15, 16, 18, 22, 29, 31, 32, 33, 36, 37, 38, 40]
-    pinlabels: [3V3, GPIO2 SDA, GPIO3 SCL, GND, GPIO4, GPIO17, GPIO27, GPIO22, GPIO23, GPIO24, GPIO25,
-                GPIO5, GPIO6, GPIO12 PWM0, GPIO13 PWM1, GPIO16, GPIO26, GPIO20, GPIO21]
+    pins:      [1, 2, 3, 5, 6, 7, 11, 12, 13, 15, 16, 18, 22, 29, 31, 32, 33, 35, 36, 37, 38, 40]
+    pinlabels: [3V3, 5V, GPIO2 SDA, GPIO3 SCL, GND, GPIO4, GPIO17, GPIO18, GPIO27, GPIO22, GPIO23, GPIO24, GPIO25,
+                GPIO5, GPIO6, GPIO12 PWM0, GPIO13 PWM1, GPIO19, GPIO16, GPIO26, GPIO20, GPIO21]
   LOGIC:
     type: 3.3 V and GND strip (perfboard or Pi proto HAT)
     notes: One 3.3 V and one GND wire from the Pi, shared out to every sensor.
@@ -55,6 +55,15 @@ connectors:
   CLIFF_R:
     type: Right cliff sensor, TCRT5000 module (optional)
     pinlabels: [VCC, GND, D0]
+  SONAR:
+    type: Front ultrasonic distance sensor, HC-SR04
+    notes: Runs on 5 V, so its ECHO pin outputs 5 V. Never connect ECHO straight to the Pi.
+    pinlabels: [VCC, TRIG, ECHO, GND]
+  DIV:
+    type: Voltage divider for ECHO (on the perfboard)
+    subtype: 1 kOhm IN to OUT, 2 kOhm OUT to GND
+    notes: Turns the 5 V ECHO pulse into about 3.3 V for the Pi. Skip it if you have the 3.3 V HC-SR04P or RCWL-1601.
+    pinlabels: [IN (5 V), OUT (3.3 V), GND]
 
 cables:
   W_CAM:
@@ -73,6 +82,8 @@ cables:
   W_MON:   {wirecount: 4, gauge: 24 AWG, length: 0.15, colors: [OG, BK, WH, BU]}
   W_BUMP:  {wirecount: 4, gauge: 24 AWG, length: 0.3,  colors: [BK, YE, BK, YE]}
   W_CLIFF: {wirecount: 6, gauge: 24 AWG, length: 0.3,  colors: [OG, BK, WH, OG, BK, WH]}
+  W_SONAR: {wirecount: 4, gauge: 24 AWG, length: 0.3, colors: [RD, YE, WH, BK]}
+  W_DIV:   {wirecount: 2, gauge: 24 AWG, length: 0.1, colors: [WH, BK]}
 
 connections:
   - [PI_CAM: [1], W_CAM: [1], CAM: [1]]
@@ -98,3 +109,10 @@ connections:
   - [PI: [7], W_CLIFF: [3], CLIFF_L: [3]]
   - [LOGIC: [1, 2], W_CLIFF: [4, 5], CLIFF_R: [1, 2]]
   - [PI: [36], W_CLIFF: [6], CLIFF_R: [3]]
+  # Ultrasonic distance sensor (5 V part: ECHO goes through the divider)
+  - [PI: [2], W_SONAR: [1], SONAR: [1]]
+  - [PI: [12], W_SONAR: [2], SONAR: [2]]
+  - [SONAR: [3], W_SONAR: [3], DIV: [1]]
+  - [LOGIC: [2], W_SONAR: [4], SONAR: [4]]
+  - [DIV: [2], W_DIV: [1], PI: [35]]
+  - [DIV: [3], W_DIV: [2], LOGIC: [2]]

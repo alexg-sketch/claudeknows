@@ -1,18 +1,21 @@
 Id	Description	Qty	Unit	Designators
 1	Cable, 2 x 22 AWG	0.1	m	W_LOGIC
-2	Cable, 4 x 24 AWG	0.95	m	W_BUMP, W_ENC_L, W_ENC_R, W_MON
-3	Cable, 6 x 24 AWG	0.3	m	W_CLIFF
-4	Cable, Dupont jumpers, 9 x 24 AWG	0.15	m	W_DRV
-5	Cable, Pi 5 camera ribbon, 22-pin to 15-pin, 200 mm, 1 wires	0	m	W_CAM
-6	Connector, 3.3 V and GND strip (perfboard or Pi proto HAT), 2 pins	1		LOGIC
-7	Connector, INA226 battery monitor (I2C pins), 4 pins	1		MON
-8	Connector, Left bumper microswitch (optional), 2 pins	1		BUMP_L
-9	Connector, Left cliff sensor, TCRT5000 module (optional), 3 pins	1		CLIFF_L
-10	Connector, Left motor encoder (JGA25-370 6-pin plug), 4 pins	1		ENC_L
-11	Connector, Raspberry Pi 5, 40-pin GPIO header, 19 pins	1		PI
-12	Connector, Raspberry Pi 5, CAM/DISP 0 port (22-pin), 1 pins	1		PI_CAM
-13	Connector, Raspberry Pi Camera Module 3 Wide (15-pin), 1 pins	1		CAM
-14	Connector, Right bumper microswitch (optional), 2 pins	1		BUMP_R
-15	Connector, Right cliff sensor, TCRT5000 module (optional), 3 pins	1		CLIFF_R
-16	Connector, Right motor encoder (JGA25-370 6-pin plug), 4 pins	1		ENC_R
-17	Connector, TB6612FNG dual motor driver (logic pins), 9 pins	1		DRV
+2	Cable, 2 x 24 AWG	0.1	m	W_DIV
+3	Cable, 4 x 24 AWG	1.25	m	W_BUMP, W_ENC_L, W_ENC_R, W_MON, W_SONAR
+4	Cable, 6 x 24 AWG	0.3	m	W_CLIFF
+5	Cable, Dupont jumpers, 9 x 24 AWG	0.15	m	W_DRV
+6	Cable, Pi 5 camera ribbon, 22-pin to 15-pin, 200 mm, 1 wires	0	m	W_CAM
+7	Connector, 3.3 V and GND strip (perfboard or Pi proto HAT), 2 pins	1		LOGIC
+8	Connector, Front ultrasonic distance sensor, HC-SR04, 4 pins	1		SONAR
+9	Connector, INA226 battery monitor (I2C pins), 4 pins	1		MON
+10	Connector, Left bumper microswitch (optional), 2 pins	1		BUMP_L
+11	Connector, Left cliff sensor, TCRT5000 module (optional), 3 pins	1		CLIFF_L
+12	Connector, Left motor encoder (JGA25-370 6-pin plug), 4 pins	1		ENC_L
+13	Connector, Raspberry Pi 5, 40-pin GPIO header, 22 pins	1		PI
+14	Connector, Raspberry Pi 5, CAM/DISP 0 port (22-pin), 1 pins	1		PI_CAM
+15	Connector, Raspberry Pi Camera Module 3 Wide (15-pin), 1 pins	1		CAM
+16	Connector, Right bumper microswitch (optional), 2 pins	1		BUMP_R
+17	Connector, Right cliff sensor, TCRT5000 module (optional), 3 pins	1		CLIFF_R
+18	Connector, Right motor encoder (JGA25-370 6-pin plug), 4 pins	1		ENC_R
+19	Connector, TB6612FNG dual motor driver (logic pins), 9 pins	1		DRV
+20	Connector, Voltage divider for ECHO (on the perfboard), 1 kOhm IN to OUT, 2 kOhm OUT to GND, 3 pins	1		DIV
