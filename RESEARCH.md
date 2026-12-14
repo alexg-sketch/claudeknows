@@ -3,6 +3,98 @@
 Daily notes from the research advisor. The dev routine reads the roadmap tasks tagged
 `[research YYYY-MM-DD]`; this file holds the reasoning and sources behind them.
 
+## 2026-12-14
+
+**Summary.** Nothing has been merged since 12-13. The same 28 pull requests are open, and #82 and #83 still conflict. I started
+from #84 (research 12-13), which contains #82. No new permissively licensed detector or depth model came out (RF-DETR N-L and D-FINE
+stay the Apache-2.0 options; Apple's Depth Pro 2 is research-only). So today I studied the second part of #83 that runs without
+Alex watching: **`grow.py`, which adds Alex's named things as new classes in `my_things.pt`**. In research this is called
+*class-incremental object detection*: teaching a detector new objects without forgetting old ones. Its known traps match what
+`grow.py` does today. (1) It trains **only on walk frames that contain a newly named thing**. The original bottle/keys/shoes
+training photos (internet + Alex's footage, frozen in Drive by 29d) are not shown again. The old objects are kept only as
+"replay" boxes where the current model already finds them at score >= 0.7. (2) Every original object the current model finds at a
+**lower** score (a far bottle, half-hidden keys) is left unlabelled in those frames. The detector then learns it as **background**.
+Research calls this "background shift" and names it the main cause of forgetting. (3) The replay cut-off is **one fixed 0.7 for
+every object**. ICLR 2025's PseDet shows results swing a lot with this cut-off, and that one cut-off cannot suit objects with
+different score ranges. (4) `grow.train` is a second, simpler training loop: no mixed precision, no warm-up, no validation, no early
+stopping, no resume and no augmentation besides mirroring. The gold-set gate does protect `my_things.pt`, so nothing bad gets in.
+The likely result is a model that **keeps failing the gate** (keys and far objects drop by more than 5 points), so it never gets
+promoted. **No roadmap change today.** These tasks belong next to tasks 30-35, which exist only in #83 (same reason as 12-13). The
+recommendations below are ready to be added by the first research run after #83 is merged. Or Alex can pass them to his project
+thread now.
+
+### Recommendations (to add as tasks once #83 is in `main`, after the two from 12-13)
+
+**1. Mix the frozen original training photos back into every grow run, and use each object's own cut-off for replay boxes (small effort, low risk).**
+- What: in `grow.grow`, after `add_replay`, add a seeded random sample of the 29d snapshot photos (`loop.prepare_training_photos`
+  restores them; `detection_data` samples with their real boxes) equal to **1x the number of new-thing frames** (at least 100,
+  at most 600). Keys photos are picked first, so the rarest object is not squeezed out (as in 29b). These photos keep their real
+  bottle/keys/shoes labels. They hold no new things, so nothing is mislabelled. For replay boxes in walk frames, replace the fixed
+  `REPLAY_SCORE = 0.7` with each object's saved cut-off from `base.thresholds` (23m; fall back to 0.7 when none is saved). Original-
+  object detections between 0.3 and that cut-off become **ignore boxes**, not background. Do this the way 29s does: they are left out
+  of the targets, and the area is painted with the photo's mean colour (grown 10%) when painting is on. Log one line, e.g. "replay:
+  412 original photos (keys 140), 61 replay boxes, 23 unsure boxes ignored".
+- Why here: replaying real labelled old data is the standard first defence against forgetting. Pseudo-labels on new photos alone
+  leave every missed old object as background (background shift). The RCLPOD study (continual detection on VOC/COCO, 2024-25) shows
+  that the replay memory's own missing labels also cause interference. Here that risk is nil, because the snapshot photos are fully
+  labelled for the old classes, and Alex's personal things do not occur in internet photos. PseDet (ICLR 2025) shows that one
+  fixed pseudo-label cut-off is fragile, and the project already has tuned per-object cut-offs. One-Shot Replay (AAAI 2023) shows
+  that even very small replay sets help. Image replay costs only disk space we already have in Drive.
+- Expected gain: the gold-set gate passes more often, with fewer drops on keys and far objects. Cost: about 2x photos per grow
+  epoch. Effort: ~50 lines + tests. Licence: own code.
+- Tests (CPU, tiny generated data): with a fake snapshot, the grow training list contains the requested number of snapshot
+  samples, keys first, with their real boxes, and is identical for the same seed. A replay detection at 0.6 with a saved cut-off of
+  0.55 becomes a label, and one at 0.4 becomes an ignore box (not in targets). With no snapshot, behaviour is exactly as today plus one log line.
+
+**2. Train grow runs with the main recipe (`detector.train_detector`), not a second loop (small-medium effort, low risk).**
+- What: make `grow.train` a thin wrapper that calls `train_detector(..., init_state=<expanded state>, val_samples=<held-back day>,
+  resume_path=<Drive claudeknows_models/my_things/resume.pt>, keep_resume=True)` with the class list from `class_list`. This needs
+  `train_detector` to accept `classes` (default `OBJECT_NAMES`), passed on to `build_detector(len(classes))`. The grow run then gets
+  mixed precision, warm-up + cosine, early stopping on validation, resume after a Colab disconnect, and the same box-aware
+  augmentation (rotation, zoom crop, phone-camera effects if on). Keep `grow.train`'s signature so the notebook does not change.
+- Why here: grow runs will grow (30 photos per object, then more), on the same free T4 that disconnects. The main recipe already
+  solved those problems (23n resume, 29l, 29p). A second loop will drift from it, and every later fix would have to be made twice.
+  Validation on the held-back day also stops wasted epochs. Today's fixed 12 epochs at a full learning rate of 0.005 from a trained
+  model is the setting most likely to forget.
+- Expected gain: faster and steadier grow runs that survive disconnects, and fewer gate failures. Effort: ~60 lines, mostly tests
+  (one tiny 4-class run). Risk: low, because the gold-set gate is unchanged.
+
+### Considered but not recommended
+- **Freeze everything but the classifier (the "stability-plasticity asymmetry" finding, arXiv 2504.10214):** box-finding parts barely
+  need retraining, so freezing them cuts forgetting. It is shown for DETR-type detectors with big pretraining. Freezing our
+  small MobileNet's RPN/box head would likely hurt finding Alex's new things. Worth one ablation later, not now.
+- **Distillation from the old model (ERD and similar):** a well-known anti-forgetting tool, but it needs the old model kept in
+  memory during training (T4 memory and code complexity). Recommendation 1 gets most of the benefit with real labels.
+- **Generative replay (SDDGR, Stable Diffusion pictures of old objects):** heavy for free Colab, and the model licences need
+  checking. We already have real photos.
+- **New detectors / depth:** nothing new and permissive since 12-13 (RF-DETR N-L and D-FINE Apache-2.0; easydetect, a D-FINE
+  wrapper, is also Apache-2.0 but young; Depth Pro 2 is research-only; DepthART and ZipDepth still have no confirmed weights or licence).
+
+### For Alex to decide
+- **Before or after merging #83:** you can paste the two recommendations above (and the two from 12-13) into your project thread
+  and ask it to add them to #83 now. Otherwise the first research run after #83 is merged will add them as tasks.
+- Still open: how to merge #82/#84/this PR and #83 (12-13: merge this one, then ask your project thread to "update PR #83 with main
+  and fix the conflicts"); SigLIP 2 (12-13); fingerprint switch (12-13); moving 29q/29s before 29o (12-09); hard photos in the gold
+  set (11-26); RF-DETR / DEIMv2 (10-16); Depth Anything V3 Small (10-19); SAM 3 as a third labeller (11-07).
+
+### Sources
+- Repo: PR #83 branch `claude/project-thread-epgupl`: `claudeknows/grow.py` (`REPLAY_SCORE = 0.7`, `build_frames` uses only memory
+  sightings, `train` = plain SGD + cosine, 12 epochs, mirror only, no AMP/validation/resume; `should_promote` gold gate).
+  This branch: `claudeknows/loop.py` (`prepare_training_photos`, 29d snapshot), `claudeknows/detector.py` (`train_detector`,
+  `model.thresholds`).
+- PseDet, pseudo-labelling for incremental detection (ICLR 2025; threshold sensitivity, score drift between steps):
+  https://iclr.cc/virtual/2025/poster/30145 ; https://proceedings.iclr.cc/paper_files/paper/2025/file/3c40417b8dca30c08cc361df5b33ad7e-Paper-Conference.pdf
+- De Monte et al., Replay Consolidation with Label Propagation for Continual Object Detection (RCLPOD): https://arxiv.org/abs/2409.05650
+- Yang et al., One-Shot Replay: Boosting Incremental Object Detection via Retrospecting One Object (AAAI 2023):
+  https://ojs.aaai.org/index.php/AAAI/article/view/25417
+- Quality-guided matcher for incremental detection (Mar 2026; background shift as the core issue): https://arxiv.org/abs/2603.01524
+- Exploiting Stability-Plasticity Asymmetry in Pretrained Detectors for Incremental Object Detection: https://arxiv.org/abs/2504.10214
+- SDDGR, diffusion-based generative replay (CVPR 2024):
+  https://openaccess.thecvf.com/content/CVPR2024/papers/Kim_SDDGR_Stable_Diffusion-based_Deep_Generative_Replay_for_Class_Incremental_Object_CVPR_2024_paper.pdf
+- Detector licences: https://github.com/roboflow/rf-detr ; https://pypi.org/project/easydetect/0.8.7/ ; Depth Pro 2 S:
+  https://huggingface.co/apple/DepthPro2-S
+- Note: arxiv.org pages could not be opened from this session (network policy), so paper details come from search summaries.
+
 ## 2026-12-13
 
 **Summary.** Twenty-eight pull requests are open. Two of them are the newest, and they are separate lines of work. **#82** (dev,
