@@ -28,7 +28,7 @@ from PIL import Image
 from .discover import context_view, crop, plain, thumb
 from .memory import IGNORE, ObjectMemory, clean_name
 
-QUESTIONS_PER_DAY = 15
+QUESTIONS_PER_DAY = 40
 SURE = 0.92            # this close to a named object: counted without asking
 MAX_SIGHTINGS = 8      # photos kept per object per day (for training later)
 MAX_SKIPS = 3          # a question skipped this often is dropped
@@ -142,7 +142,7 @@ def process_objects(objects, mem, store, unit, day=None, per_day=QUESTIONS_PER_D
     save_questions(store, qs)
     mem.save()
     log(f"{unit}: {stats['recognised']} recognised, {stats['asked']} new questions, "
-        f"{stats['ignored']} ignored, {stats['dropped']} left for another day")
+        f"{stats['ignored']} ignored, {stats['dropped']} less-seen ones not asked")
     return stats
 
 
