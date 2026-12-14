@@ -170,3 +170,22 @@ def test_discover_with_library_merges_guesses(tmp_path):
     assert o["photo_guesses"][0][0] == "mug" and o["name_guesses"][0][0] == "cup"
     assert {n for n, _ in o["guesses"]} >= {"mug", "cup"}
     json.dumps([{k: v for k, v in o.items() if not k.startswith("_")}])  # report-safe
+
+
+def test_numpy_numbers_from_the_finder_save_fine(tmp_path):
+    """Real OWLv2 boxes arrive as numpy float32: report, questions and memory must still save."""
+    photo = tmp_path / "p.jpg"
+    Image.new("RGB", (60, 60), (200, 0, 0)).save(photo)
+    box = tuple(np.float32(v) for v in (0.1, 0.1, 0.6, 0.6))
+    objs = discover.discover([photo], lambda im: [(np.float32(0.9), box)], fake_embed,
+                             lambda t: np.stack([unit([1, 0, 0])] * len(t)), ["mug"], log=lambda *_: None)
+    discover.save_report(objs, tmp_path / "out")
+    assert json.loads((tmp_path / "out" / "objects.json").read_text())[0]["best"]["box"]
+    store = tmp_path / "store"
+    mem = ObjectMemory(store)
+    daily.process_objects(objs, mem, store, "w", log=lambda *_: None)
+    q, = daily.load_questions(store)
+    daily.answer(store, q["id"], "yes", "mug")
+    mem.add("cup", unit([0, 1, 0]), [{"frame": "f.jpg", "box": list(box), "walk": "w"}])
+    mem.save()
+    assert ObjectMemory(store).counts()["cup"] == (1, 1)

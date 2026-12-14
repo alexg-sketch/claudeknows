@@ -25,7 +25,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
-from .discover import context_view, crop, thumb
+from .discover import context_view, crop, plain, thumb
 from .memory import IGNORE, ObjectMemory, clean_name
 
 QUESTIONS_PER_DAY = 15
@@ -43,7 +43,7 @@ def _read(path, default):
 def _write(path, data):
     p = Path(path)
     tmp = p.with_name(p.name + ".tmp")
-    tmp.write_text(json.dumps(data, indent=1))
+    tmp.write_text(json.dumps(data, indent=1, default=plain))
     tmp.replace(p)
 
 
@@ -185,7 +185,7 @@ def answer(store, qid, kind, name=None, mem=None):
     log_path = store / "answers.jsonl"
     with open(log_path, "a") as f:
         f.write(json.dumps({"id": qid, "kind": kind, "name": name, "guesses": q["guesses"],
-                            "time": time.strftime("%Y-%m-%d %H:%M")}) + "\n")
+                            "time": time.strftime("%Y-%m-%d %H:%M")}, default=plain) + "\n")
     return msg
 
 
