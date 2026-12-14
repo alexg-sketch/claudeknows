@@ -28,7 +28,7 @@ import torch
 from PIL import Image
 
 from .detector import average_precision, build_detector, detect, load_detector
-from .discover import KNOWN
+from .discover import KNOWN, plain
 from .memory import clean_name
 from .objects import OBJECT_NAMES
 
@@ -271,7 +271,7 @@ def grow(memory, store, models_dir, gold_dir=None, epochs=12, pretrained=True, d
                "promoted": ok, "reason": reason, "time": stamp}
     log_path = out_dir / "versions.json"
     rows = json.loads(log_path.read_text()) if log_path.exists() else []
-    log_path.write_text(json.dumps(rows + [summary], indent=1))
+    log_path.write_text(json.dumps(rows + [summary], indent=1, default=plain))
     log(("PROMOTED: " if ok else "Kept the current model: ") + reason)
     for c, ap in held.items():
         log(f"  {c}: {'no held-back photos' if ap is None else f'{ap:.0%} on its held-back day'}"

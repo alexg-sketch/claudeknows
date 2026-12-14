@@ -148,8 +148,8 @@ def owl_objects(model_name=OWL_MODEL, device=None):
         for i in order:
             cx, cy, bw, bh = boxes[i] * side
             x0, y0, x1, y1 = cx - bw / 2, cy - bh / 2, cx + bw / 2, cy + bh / 2
-            found.append((float(obj[i]), (max(0.0, x0 / w), max(0.0, y0 / h),
-                                          min(1.0, x1 / w), min(1.0, y1 / h))))
+            found.append((float(obj[i]), (max(0.0, float(x0) / w), max(0.0, float(y0) / h),
+                                          min(1.0, float(x1) / w), min(1.0, float(y1) / h))))
         return found
 
     return find
@@ -263,6 +263,15 @@ def context_view(image, box, side=240):
     return im
 
 
+def plain(o):
+    """json.dumps `default=`: numpy numbers and arrays become plain Python values."""
+    if isinstance(o, np.generic):
+        return o.item()
+    if isinstance(o, np.ndarray):
+        return o.tolist()
+    raise TypeError(f"Object of type {o.__class__.__name__} is not JSON serializable")
+
+
 def data_url(image, quality=80):
     buf = io.BytesIO()
     image.convert("RGB").save(buf, "JPEG", quality=quality)
@@ -291,8 +300,8 @@ def discover(photos, find, embed_images, embed_texts, names, scale=100.0, same=S
         with Image.open(p) as im:
             im = im.convert("RGB")
         for score, box in filter_boxes(find(im), **filter_kw):
-            sightings.append({"photo": str(p), "box": [round(v, 4) for v in box],
-                              "score": round(score, 3)})
+            sightings.append({"photo": str(p), "box": [round(float(v), 4) for v in box],
+                              "score": round(float(score), 3)})
             crops.append(crop(im, box))
         if (n + 1) % 25 == 0:
             log(f"  looked at {n + 1}/{len(photos)} photos, {len(sightings)} boxes so far")
@@ -379,7 +388,7 @@ The list shows the 3 best name guesses; the percent is how the guesser split its
     path = out_dir / "report.html"
     path.write_text(page)
     (out_dir / "objects.json").write_text(json.dumps(
-        [{k: v for k, v in o.items() if not k.startswith("_")} for o in objects], indent=1))
+        [{k: v for k, v in o.items() if not k.startswith("_")} for o in objects], indent=1, default=plain))
     return path
 
 

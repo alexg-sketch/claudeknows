@@ -25,6 +25,14 @@ IGNORE = "#ignore"
 MAX_VIEWS = 60       # fingerprints kept per name (oldest dropped first)
 
 
+def _plain(o):
+    if isinstance(o, np.generic):
+        return o.item()
+    if isinstance(o, np.ndarray):
+        return o.tolist()
+    raise TypeError(f"Object of type {o.__class__.__name__} is not JSON serializable")
+
+
 def clean_name(name):
     return " ".join(str(name).lower().replace("_", " ").split())
 
@@ -45,7 +53,7 @@ class ObjectMemory:
     # ------------------------------------------------------------- storage
     def save(self):
         tmp = self.folder / "memory.json.tmp"
-        tmp.write_text(json.dumps(self.data, indent=1))
+        tmp.write_text(json.dumps(self.data, indent=1, default=_plain))
         tmp.replace(self.folder / "memory.json")
         if self.vecs is not None:
             tmpv = self.folder / "vecs.tmp.npz"
