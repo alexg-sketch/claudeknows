@@ -189,3 +189,35 @@ def test_numpy_numbers_from_the_finder_save_fine(tmp_path):
     mem.add("cup", unit([0, 1, 0]), [{"frame": "f.jpg", "box": list(box), "walk": "w"}])
     mem.save()
     assert ObjectMemory(store).counts()["cup"] == (1, 1)
+
+
+def test_phone_quiz_file_and_phone_answers(tmp_path):
+    store = tmp_path / "store"
+    mem = ObjectMemory(store)
+    objs = _objects(tmp_path, [[1, 0, 0], [0, 1, 0]])
+    objs[0]["matches"] = [0]
+    daily.process_objects(objs, mem, store, "walk1", log=lambda *_: None)
+    lib = {"thumbs": [b"\xff\xd8fakejpeg"], "labels": ["mug"], "vecs": None, "image_ids": ["x"]}
+    path = daily.write_phone_quiz(store, lib)
+    quiz = json.loads(path.read_text())
+    q1, q2 = quiz["questions"]
+    assert q1["text"] == "Is this a mug?" and q1["web"] == [f"{q1['id']}_web0.jpg"]
+    for name in [q1["object"], q1["where"], *q1["web"]]:
+        assert (store / "questions" / name).exists()
+    # the page saves one small file per answer; the next run applies them all, once
+    (store / f"{daily.ANSWERS_PREFIX}x_{q1['id']}.json").write_text(json.dumps([{"id": q1["id"], "kind": "name", "name": "Tea Cup"}]))
+    (store / f"{daily.ANSWERS_PREFIX}x_{q2['id']}.json").write_text(json.dumps({"answers": [{"id": q2["id"], "kind": "dont_care"}]}))
+    assert daily.apply_phone_answers(store, log=lambda *_: None) == 2
+    assert daily.load_questions(store) == []
+    assert ObjectMemory(store).counts() == {"tea cup": (1, 1)}
+    assert daily.apply_phone_answers(store, log=lambda *_: None) == 0
+    assert len(list(store.glob("*.applied"))) == 2
+
+
+def test_question_ids_are_never_reused(tmp_path):
+    store = tmp_path / "s"
+    daily.process_objects(_objects(tmp_path, [[1, 0, 0]]), ObjectMemory(store), store, "w1", log=lambda *_: None)
+    first = daily.load_questions(store)[0]["id"]
+    daily.answer(store, first, "dont_care")
+    daily.process_objects(_objects(tmp_path, [[0, 1, 0]]), ObjectMemory(store), store, "w2", log=lambda *_: None)
+    assert daily.load_questions(store)[0]["id"] == first + 1

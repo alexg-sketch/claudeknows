@@ -1,0 +1,241 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Morning quiz</title>
+<meta name="claude:search" content="A phone-sized quiz for a home robot's object finder. It shows one photo at a time, big, with the finder's best guesses as large buttons, a box to type the right name, and Not a thing, Don't care and Skip. Answers are saved to Google Drive for the next training run. Like a flashcard app or a yes/no labelling tool.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@600;700&family=Inter:wght@400;500&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#121416);--ink:light-dark(#111315,#f2f3f4);--soft:light-dark(#5c6470,#a5acb5);--panel:light-dark(#eef1f3,#1e2226);--line:light-dark(#d5dbe0,#33393f);--acc:#e8251a;--ok:light-dark(#0b7a3b,#3ccf7a)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Inter,system-ui,sans-serif;overflow-x:clip}
+main{max-width:560px;margin:0 auto;padding:12px 14px 40px}
+header{display:flex;align-items:baseline;justify-content:space-between;gap:8px}
+h1{font:700 26px/1.1 "Inter Tight",Inter,sans-serif;margin:6px 0}
+#count{color:var(--soft);font-size:15px;white-space:nowrap}
+#bar{height:6px;background:var(--panel);border-radius:3px;margin:6px 0 12px;overflow:hidden}
+#bar i{display:block;height:100%;width:0;background:var(--acc);transition:width .2s}
+#status{padding:24px 4px;color:var(--soft);font-size:17px}
+#status b{color:var(--ink)}
+.photo{position:relative;background:var(--panel);border-radius:14px;overflow:hidden;aspect-ratio:4/3;display:grid;place-items:center}
+.photo img{width:100%;height:100%;object-fit:contain;display:block}
+.photo .tag{position:absolute;left:10px;top:10px;background:#000a;color:#fff;font-size:13px;padding:3px 9px;border-radius:20px}
+.views{display:flex;gap:8px;margin:8px 0 4px}
+.views button{flex:1}
+.web{display:flex;gap:6px;margin:8px 0;align-items:center}
+.web img{width:64px;height:64px;object-fit:cover;border-radius:8px;background:var(--panel)}
+.web span{color:var(--soft);font-size:13px;line-height:1.3}
+h2{font:700 24px/1.15 "Inter Tight",Inter,sans-serif;margin:12px 0 4px}
+.meta{color:var(--soft);font-size:14px;margin:0 0 12px}
+button,input{font:inherit;font-size:17px}
+button{min-height:52px;border-radius:12px;border:1.5px solid var(--line);background:var(--panel);color:var(--ink);padding:10px 14px;cursor:pointer}
+button:focus-visible,input:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+button:disabled{opacity:.5}
+.guesses{display:grid;gap:8px}
+.guesses button{text-align:left;display:flex;justify-content:space-between;gap:10px;font-weight:600}
+.guesses button small{color:var(--soft);font-weight:400}
+.guesses button.first{background:var(--acc);border-color:var(--acc);color:#fff}
+.guesses button.first small{color:#ffe1de}
+.type{display:flex;gap:8px;margin:10px 0}
+.type input{flex:1;min-height:52px;border-radius:12px;border:1.5px solid var(--line);background:var(--bg);color:var(--ink);padding:0 14px;font-size:17px}
+.other{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.other button{font-size:15px;padding:8px}
+#toast{min-height:24px;margin-top:10px;color:var(--ok);font-weight:500}
+.err{color:var(--acc)}
+.done{text-align:center;padding:40px 10px}
+.done h2{font-size:30px}
+#retry{margin-top:12px}
+@media(prefers-reduced-motion:reduce){#bar i{transition:none}}
+</style>
+</head>
+<body>
+<main>
+  <header><h1>Morning quiz</h1><span id="count"></span></header>
+  <div id="bar"><i></i></div>
+  <div id="status">Connecting to your Google Drive…</div>
+  <section id="card" hidden>
+    <div class="photo"><img id="img" alt=""><span class="tag" id="tag">The thing</span></div>
+    <div class="views">
+      <button id="vObj" type="button">The thing</button>
+      <button id="vWhere" type="button">Where it was</button>
+    </div>
+    <div class="web" id="web"></div>
+    <h2 id="q"></h2>
+    <p class="meta" id="meta"></p>
+    <div class="guesses" id="guesses"></div>
+    <form class="type" id="typeForm">
+      <input id="typed" placeholder="Or type the right name" autocomplete="off" autocapitalize="none">
+      <button type="submit">Save</button>
+    </form>
+    <div class="other">
+      <button type="button" data-k="not_a_thing">Not a thing</button>
+      <button type="button" data-k="dont_care">Don't care</button>
+      <button type="button" data-k="skip">Skip</button>
+    </div>
+    <div id="toast" role="status"></div>
+  </section>
+</main>
+<script>
+{
+const S = "Google Drive";
+const $ = id => document.getElementById(id);
+let mcp = null, quiz = null, parent = null, made = "", qs = [], i = 0, imgs = {}, cache = {}, busy = false, view = "object";
+
+function status(html, isErr) { const s = $("status"); s.hidden = false; s.className = isErr ? "err" : ""; s.textContent = ""; if (typeof html === "string") s.textContent = html; else s.append(html); }
+function friendly(e) {
+  const c = e && e.code;
+  if (c === "needs_reauth") return "Your Google Drive connection has expired. Reconnect Google Drive in claude.ai Settings → Connectors, then open this page again.";
+  if (c === "server_not_connected" || c === "selection_required") return "Google Drive isn't connected for this page. Check claude.ai Settings → Connectors, then open this page again.";
+  if (c === "not_in_manifest" || c === "approval_required" || c === "consent_required") return "This page needs your OK to use Google Drive. Tap Try again and choose Allow.";
+  if (c === "server_unavailable") return "Google Drive didn't answer just now. Tap Try again in a moment.";
+  if (c === "response_too_large") return "A file was too big to load here.";
+  return "Something went wrong talking to Google Drive" + (e && e.message ? ": " + e.message : ".");
+}
+function retryButton(fn) { const b = document.createElement("button"); b.id = "retry"; b.textContent = "Try again"; b.onclick = fn; return b; }
+
+// the longest string anywhere in a tool result (the base64 or the text of a file)
+function longest(x, best = "") {
+  if (typeof x === "string") return x.length > best.length ? x : best;
+  if (x && typeof x === "object") for (const v of Object.values(x)) best = longest(v, best);
+  return best;
+}
+function filesOf(r) { const p = r.payload; return (p && p.files) || (Array.isArray(p) ? p : []); }
+async function call(tool, input) { return mcp.callTool(S, tool, input); }
+async function search(query) {
+  let out = [], token;
+  do {
+    const r = await call("search_files", { query, pageSize: 200, excludeContentSnippets: true, ...(token ? { pageToken: token } : {}) });
+    out = out.concat(filesOf(r));
+    token = r.payload && r.payload.nextPageToken;
+  } while (token && out.length < 2000);
+  return out;
+}
+async function download(id) {
+  const r = await call("download_file_content", { fileId: id });
+  return longest(r.payload) || longest(r.content);
+}
+function decodeText(s) {
+  try { return JSON.parse(s); } catch (_) {}
+  const bin = atob(s.replace(/\s/g, ""));
+  return JSON.parse(new TextDecoder().decode(Uint8Array.from(bin, c => c.charCodeAt(0))));
+}
+
+async function load() {
+  status("Connecting to your Google Drive…");
+  try {
+    let found = await search("title = 'claudeknows_quiz.json'");
+    if (!found.length) found = await search("title contains 'claudeknows_quiz'");
+    found = found.filter(f => !f.trashed).sort((a, b) => String(b.modifiedTime).localeCompare(String(a.modifiedTime)));
+    if (!found.length) { status("No quiz yet. Run the daily discovery notebook once; it saves the questions for this page."); return; }
+    const file = found[0];
+    parent = file.parentId;
+    quiz = decodeText(await download(file.id));
+    made = String(quiz.made || "").replace(/\D/g, "");
+    status("Loading the questions…");
+    const here = await search(`parentId = '${parent}'`);
+    const qFolder = here.find(f => f.title === "questions" && String(f.mimeType).includes("folder"));
+    const prefix = (quiz.answers_prefix || "claudeknows_answers_") + made + "_";
+    const done = new Set(here.filter(f => String(f.title).startsWith(prefix)).map(f => parseInt(String(f.title).slice(prefix.length), 10)));
+    if (qFolder) for (const f of await search(`parentId = '${qFolder.id}'`)) imgs[f.title] = f.id;
+    qs = (quiz.questions || []).filter(q => !done.has(q.id));
+    i = 0;
+    $("status").hidden = true;
+    show();
+  } catch (e) {
+    const box = document.createElement("div");
+    box.append(friendly(e), document.createElement("br"), retryButton(load));
+    status(box, true);
+  }
+}
+
+async function picture(name) {
+  if (!name || !imgs[name]) return null;
+  if (!cache[name]) cache[name] = download(imgs[name]).then(b => "data:image/jpeg;base64," + b.replace(/\s/g, "")).catch(() => null);
+  return cache[name];
+}
+function prefetch(q) { if (q) { picture(q.object); picture(q.where); (q.web || []).forEach(picture); } }
+
+async function setView(v) {
+  view = v;
+  const q = qs[i]; if (!q) return;
+  $("vObj").className = v === "object" ? "first" : ""; $("vWhere").className = v === "where" ? "first" : "";
+  $("tag").textContent = v === "object" ? "The thing" : "Where it was (red box)";
+  const src = await picture(v === "object" ? q.object : q.where);
+  if (qs[i] === q && view === v) { $("img").src = src || ""; $("img").alt = src ? $("tag").textContent : "Picture could not load"; }
+}
+
+async function show() {
+  const total = (quiz.questions || []).length, left = qs.length - i;
+  $("count").textContent = left > 0 ? `${total - left + 1} of ${total}` : "";
+  $("bar").firstElementChild.style.width = total ? `${(total - left) / total * 100}%` : "100%";
+  const q = qs[i];
+  if (!q) {
+    $("card").hidden = true;
+    const d = document.createElement("div"); d.className = "done";
+    const h = document.createElement("h2"); h.textContent = total ? "All done" : "No questions today";
+    const p = document.createElement("p"); p.className = "meta";
+    p.textContent = total ? "Your answers are saved in Google Drive. They count the next time the daily notebook runs." : "Run the daily discovery notebook after your next walk.";
+    d.append(h, p); status(d);
+    return;
+  }
+  $("card").hidden = false; $("toast").textContent = ""; $("typed").value = "";
+  $("q").textContent = q.text || "What is this?";
+  $("meta").textContent = `Seen in ${q.seen_in} photo${q.seen_in === 1 ? "" : "s"} · ${q.walk || ""}`;
+  const g = $("guesses"); g.textContent = "";
+  (q.guesses || []).forEach((name, k) => {
+    const b = document.createElement("button"); b.type = "button"; if (k === 0) b.className = "first";
+    const t = document.createElement("span"); t.textContent = k === 0 ? `Yes, ${name}` : `It's ${name}`;
+    b.append(t);
+    if (q.percent && q.percent[k] != null) { const s = document.createElement("small"); s.textContent = `${Math.round(q.percent[k])}%`; b.append(s); }
+    b.onclick = () => send("yes", name);
+    g.append(b);
+  });
+  const w = $("web"); w.textContent = "";
+  if ((q.web || []).length) {
+    for (const n of q.web) { const im = document.createElement("img"); im.alt = "Similar internet photo"; w.append(im); picture(n).then(src => { if (src) im.src = src; }); }
+    const s = document.createElement("span"); s.textContent = "closest internet photos"; w.append(s);
+  }
+  $("img").removeAttribute("src");
+  setView("object");
+  prefetch(qs[i + 1]);
+}
+
+async function send(kind, name) {
+  if (busy) return; const q = qs[i]; if (!q) return;
+  if (kind === "name" && !(name || "").trim()) { $("typed").focus(); return; }
+  busy = true; document.querySelectorAll("#card button").forEach(b => b.disabled = true);
+  $("toast").className = ""; $("toast").textContent = "Saving…";
+  try {
+    if (kind !== "skip") {
+      const body = JSON.stringify([{ id: q.id, kind, name: name || null, at: new Date().toString() }]);
+      await call("create_file", { title: `${quiz.answers_prefix || "claudeknows_answers_"}${made}_${q.id}.json`, parentId: parent,
+        textContent: body, contentMimeType: "application/json", disableConversionToGoogleType: true });
+    }
+    $("toast").textContent = kind === "skip" ? "Skipped" : kind === "yes" || kind === "name" ? `Saved: ${name}` : "Saved";
+    i++;
+    setTimeout(show, 350);
+  } catch (e) {
+    $("toast").className = "err";
+    $("toast").textContent = friendly(e) + (e && (e.code === "server_unavailable" || e.code === "upstream_error") ? " It may have saved anyway; tap again to be sure." : "");
+  } finally {
+    busy = false; document.querySelectorAll("#card button").forEach(b => b.disabled = false);
+  }
+}
+
+$("vObj").onclick = () => setView("object");
+$("vWhere").onclick = () => setView("where");
+$("typeForm").addEventListener("submit", e => { e.preventDefault(); send("name", $("typed").value.trim()); });
+document.querySelectorAll(".other button").forEach(b => b.onclick = () => send(b.dataset.k));
+
+claude.use("mcp").then(m => {
+  mcp = m;
+  if (!mcp) { status("This page needs the Claude app (or claude.ai) with Google Drive connected. Open it there.", true); return; }
+  load();
+}).catch(() => status("This page needs the Claude app (or claude.ai) with Google Drive connected.", true));
+}
+</script>
+</body>
+</html>

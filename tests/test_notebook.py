@@ -180,7 +180,8 @@ def test_daily_discovery_notebook_uses_real_functions():
     code = _code("daily_discovery.ipynb")
     from claudeknows import daily, discover, library
     for mod, names in ((daily, ("new_footage", "process_objects", "mark_processed", "guess_accuracy",
-                                "load_questions", "answer", "question_text")),
+                                "load_questions", "answer", "question_text", "apply_phone_answers",
+                                "write_phone_quiz")),
                        (library, ("build_library", "load_library", "credits")),
                        (discover, ("owl_objects", "siglip_model", "discover", "save_report"))):
         for n in names:
