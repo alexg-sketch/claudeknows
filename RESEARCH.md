@@ -3,6 +3,64 @@
 Daily notes from the research advisor. The dev routine reads the roadmap tasks tagged
 `[research YYYY-MM-DD]`; this file holds the reasoning and sources behind them.
 
+## 2026-12-15
+
+**Summary.** The blocker from the last two runs is gone: #83 (open-world discovery, tasks 30-35) and #84/#86 are now in `main`,
+and only #89 (robot wiring diagrams, no code) is open. I started from #89's branch, as the routine requires. I checked the code again:
+none of the four recommendations from 12-13 and 12-14 has been built yet. `grow.py` still uses a fixed `REPLAY_SCORE = 0.7`, replays
+only the current model's confident boxes and trains with its own simple loop. `daily.process_objects` still auto-counts on one
+nearest view >= 0.92. The quiz cap went from 15 to 40 questions per run (6a4d50d), and a phone quiz page was added (e5fbcaf).
+Fresh searches found **no new permissively licensed detector or depth model** since 12-14. RF-DETR N-L (Apache-2.0) and D-FINE/DEIM
+(Apache-2.0) are still the options; YOLO26 is AGPL-3.0 (do not use); Depth Anything 3 Small is Apache-2.0 (already noted 10-19);
+DepthART (~6M parameters, ACM MM 2026) still has no confirmed weights or licence. So today's work is to **turn three of the saved
+recommendations into roadmap tasks 37-39**. Reasoning, gains and sources are in the 12-13 and 12-14 entries below; only what changed is
+written here.
+
+### Recommendations (added to ROADMAP.md as tasks 37-39)
+
+**1. Task 37: grow runs replay the real labelled original photos and use per-object replay cut-offs** (12-14 rec 1).
+- Change from 12-14: the "ignore box" part no longer depends on 29s, which is not built yet. The unsure boxes are simply painted
+  with the photo's mean colour inside `grow.py`, the same idea as 29s(c), so task 37 can be done on its own.
+- Why first: it removes the main cause of forgetting ("background shift"). Without it, `my_things.pt` will probably keep failing the
+  gold-set gate, so Alex's named things never reach the detector. Effort ~50 lines + tests; risk low (the gate is unchanged).
+
+**2. Task 38: grow runs use `train_detector`, the main recipe** (12-14 rec 2).
+- Change from 12-14: written so the dev routine adds a `classes` argument to `train_detector` with a byte-identical default. It also
+  converts grow's `(path, boxes)` tuples to `DetSample`, because `train_detector` takes `DetSample`s.
+- Why: mixed precision, warm-up + cosine, early stopping and resume after a Colab disconnect, with one training loop to maintain
+  instead of two. Effort ~60 lines; risk low.
+
+**3. Task 39: auto-count a sighting only with a clear margin over the runner-up, plus spot-check audits** (12-13 rec 1).
+- Change from 12-13: the cap is now 40 questions, so the audit allows up to 3 per day (was 2 of 15). Audits appear on the new
+  phone quiz page like any other question. A typed *different* name also counts as an audit "no".
+- Why: auto-counted sightings go straight into grow's training data. The margin rule cut false acceptances ~3x in the near-identical
+  objects study cited on 12-13.
+
+### Considered but not recommended
+- **DINOv2 "identity" fingerprint (12-13 rec 2):** still worth measuring, but it was left out today to stay within the 3-change limit.
+  Task 39's logged `sim`/`margin` values will also make that measurement fairer later. Next research run.
+- **Smarter choice of which 40 questions to ask (open-set active learning, e.g. "Revisiting Unknowns", arXiv 2603.07898; ALOE,
+  2411.06353):** these papers pick moderately uncertain, diverse samples. "Most-seen first" is a sensible start for a home with a few
+  hundred objects. Revisit once Alex's answer log shows many skipped or "don't care" questions.
+- **Question fatigue with 40 questions:** studies disagree (Hata et al. CSCW 2017: accuracy on yes/no crowd tasks is stable over time;
+  Liao et al. 2025: more mistakes at the start and end of long shifts, measured over hours). 40 yes/no taps take a few minutes, well
+  below where fatigue was seen. No change. Task 39's audits will show it if answers get sloppy.
+- **YOLO26:** AGPL-3.0, so not allowed for possible commercial use.
+
+### For Alex to decide
+- Nothing new. Still open from earlier entries: SigLIP 2 and the fingerprint switch (12-13); moving 29q/29s before 29o (12-09); hard
+  photos in the gold set (11-26); RF-DETR / DEIMv2 (10-16); Depth Anything V3 Small (10-19); SAM 3 as a third labeller (11-07).
+
+### Sources
+- Repo (`main` at 8555311 + #89): `claudeknows/grow.py` (`REPLAY_SCORE`, `add_replay`, `train`), `claudeknows/daily.py`
+  (`QUESTIONS_PER_DAY = 40`, `SURE = 0.92`), `claudeknows/memory.py` (`recognise`), `claudeknows/detector.py` (`train_detector`).
+- Licences: https://roboflow.com/blog/best-commercially-usable-object-detection-models ; YOLO26 (AGPL):
+  https://learnopencv.com/yolov26-real-time-deployment/ ; Depth Anything 3 Small: https://huggingface.co/depth-anything/da3-small ;
+  DepthART report: https://finance.sina.cn/stock/jdts/2026-10-07/detail-iniuksym4764240.d.html
+- Open-set active learning: https://arxiv.org/abs/2603.07898 ; https://arxiv.org/abs/2411.06353 ; https://arxiv.org/abs/2502.19691
+- Annotator fatigue: Hata et al. https://arxiv.org/abs/1609.04855 ; Liao et al. https://arxiv.org/abs/2504.09341
+- Earlier entries for tasks 37-39: 2026-12-14 (PseDet, RCLPOD, One-Shot Replay) and 2026-12-13 (margin rule, audits).
+
 ## 2026-12-14
 
 **Summary.** Nothing has been merged since 12-13. The same 28 pull requests are open, and #82 and #83 still conflict. I started
