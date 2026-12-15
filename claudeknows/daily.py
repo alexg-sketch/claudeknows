@@ -25,12 +25,15 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
-from .discover import context_view, crop, plain, thumb
+from .discover import close_view, context_view, plain
 from .memory import IGNORE, ObjectMemory, clean_name
 
 QUESTIONS_PER_DAY = 40
 SURE = 0.92            # this close to a named object: counted without asking
 MAX_SIGHTINGS = 8      # photos kept per object per day (for training later)
+SAME_QUESTION = 0.88   # this close to an open question: the same thing, not asked twice
+PHONE_SIDE = 720       # close-up picture size (phone quiz)
+WHOLE_SIDE = 1080      # whole-photo picture size
 MAX_SKIPS = 3          # a question skipped this often is dropped
 ANSWERS = ("yes", "name", "not_a_thing", "dont_care", "skip")
 
@@ -77,6 +80,22 @@ def mark_processed(store, key):
     _write(p, data)
 
 
+def look_again(store, names):
+    """Forget that these walks/robot folders were processed, so the next run looks at them again.
+    Things already named or ignored are recognised, not asked again. Returns how many were reset."""
+    names = {str(n).strip() for n in names if str(n).strip()}
+    p = Path(store) / "processed.json"
+    data = _read(p, {"done": []})
+    def name_of(key):  # "walk:IMG_5361.MOV:123" -> {"IMG_5361.MOV", "IMG_5361"}; robot -> "robot_<date>"
+        kind, n = key.split(":")[:2]
+        return {f"robot_{n}", n} if kind == "robot" else {n, n.rsplit(".", 1)[0]}
+    keep = [k for k in data["done"] if not (name_of(k) & names)]
+    reset = len(data["done"]) - len(keep)
+    data["done"] = keep
+    _write(p, data)
+    return reset
+
+
 # ---------------------------------------------------------------- questions
 def load_questions(store):
     return _read(Path(store) / "questions.json", [])
@@ -100,6 +119,25 @@ def _keep_frames(store, unit, sightings, n=MAX_SIGHTINGS):
     return out
 
 
+def question_pictures(store, qid, photo, box):
+    """Save the two phone-sized pictures of a question: a close-up with its surroundings and the whole photo,
+    both with the object in a red box."""
+    qdir = Path(store) / "questions"
+    qdir.mkdir(parents=True, exist_ok=True)
+    with Image.open(photo) as im:
+        im = im.convert("RGB")
+        close_view(im, box, side=PHONE_SIDE).save(qdir / f"{qid}_object.jpg", quality=88)
+        context_view(im, box, side=WHOLE_SIDE).save(qdir / f"{qid}_where.jpg", quality=85)
+
+
+def _same_as_open(vec, open_vecs, same=SAME_QUESTION):
+    if len(open_vecs) == 0:
+        return False
+    v = np.asarray(vec, dtype=np.float32)
+    v = v / (np.linalg.norm(v) or 1)
+    return float((open_vecs @ v).max()) >= same
+
+
 def process_objects(objects, mem, store, unit, day=None, per_day=QUESTIONS_PER_DAY, sure=SURE, log=print):
     """Sort one walk's objects into sightings (no question), ignored, and new questions."""
     store = Path(store)
@@ -107,7 +145,11 @@ def process_objects(objects, mem, store, unit, day=None, per_day=QUESTIONS_PER_D
     qs = load_questions(store)
     counter = _read(store / "counter.json", {"next_id": 1})  # ids are never reused
     next_id = max([q["id"] for q in qs] + [counter["next_id"] - 1], default=0) + 1
-    stats = {"recognised": 0, "ignored": 0, "asked": 0, "dropped": 0}
+    stats = {"recognised": 0, "ignored": 0, "asked": 0, "dropped": 0, "already_asked": 0}
+    open_vecs = [q["vec"] for q in qs if q.get("vec")]
+    if open_vecs:
+        open_vecs = np.asarray(open_vecs, dtype=np.float32)
+        open_vecs /= np.maximum(np.linalg.norm(open_vecs, axis=1, keepdims=True), 1e-9)
     candidates = []
     for o in objects:
         if o["background"]:
@@ -118,6 +160,8 @@ def process_objects(objects, mem, store, unit, day=None, per_day=QUESTIONS_PER_D
         elif owner and sim >= sure:
             mem.add(owner, o["_vec"], _keep_frames(store, unit, o["sightings"]), day=day)
             stats["recognised"] += 1
+        elif _same_as_open(o["_vec"], open_vecs):
+            stats["already_asked"] += 1  # e.g. the same walk looked at again
         else:
             candidates.append((o, owner))
     room = max(0, per_day - len(qs))
@@ -126,10 +170,7 @@ def process_objects(objects, mem, store, unit, day=None, per_day=QUESTIONS_PER_D
     for o, owner in candidates[:room]:  # objects come most-seen first
         qid = next_id
         next_id += 1
-        with Image.open(o["best"]["photo"]) as im:
-            ctx = context_view(im.convert("RGB"), o["best"]["box"], side=720)
-        thumb(o["_crop"], 480).save(qdir / f"{qid}_object.jpg", quality=85)  # big enough for a phone
-        ctx.save(qdir / f"{qid}_where.jpg", quality=85)
+        question_pictures(store, qid, o["best"]["photo"], o["best"]["box"])
         guesses = [g[0] for g in o["guesses"]]
         if owner and owner not in guesses:
             guesses = [owner] + guesses[:2]
@@ -144,7 +185,8 @@ def process_objects(objects, mem, store, unit, day=None, per_day=QUESTIONS_PER_D
     save_questions(store, qs)
     mem.save()
     log(f"{unit}: {stats['recognised']} recognised, {stats['asked']} new questions, "
-        f"{stats['ignored']} ignored, {stats['dropped']} less-seen ones not asked")
+        f"{stats['ignored']} ignored, {stats['already_asked']} already asked, "
+        f"{stats['dropped']} less-seen ones not asked")
     return stats
 
 
@@ -207,6 +249,21 @@ ANSWERS_PREFIX = "claudeknows_answers_"   # the quiz page saves claudeknows_answ
 APPLIED = ".applied"
 
 
+def _refresh_pictures(store, q):
+    """Questions made before the phone-sized pictures get them remade from their kept photo."""
+    obj = Path(store) / "questions" / f"{q['id']}_object.jpg"
+    try:
+        if obj.exists():
+            with Image.open(obj) as im:
+                if max(im.size) >= PHONE_SIDE:
+                    return
+        s = (q.get("sightings") or [None])[0]
+        if s and (Path(store) / s["frame"]).exists():
+            question_pictures(store, q["id"], Path(store) / s["frame"], s["box"])
+    except OSError:
+        pass
+
+
 def write_phone_quiz(store, lib=None):
     """Save the open questions as one small file the phone quiz page reads (no pictures inside:
     the page loads each question's pictures from the `questions/` folder as it shows it).
@@ -216,6 +273,7 @@ def write_phone_quiz(store, lib=None):
     qdir.mkdir(parents=True, exist_ok=True)
     out = []
     for q in load_questions(store):
+        _refresh_pictures(store, q)
         web = []
         for k, j in enumerate(q.get("matches", []) if lib else []):
             name = f"{q['id']}_web{k}.jpg"
