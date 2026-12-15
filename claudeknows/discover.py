@@ -263,6 +263,29 @@ def context_view(image, box, side=240):
     return im
 
 
+def close_view(image, box, side=720, zoom=3.0, min_frac=0.4):
+    """A close-up that still shows the surroundings: the box with `zoom` times its size around it
+    (at least `min_frac` of the photo each way), the box drawn in red, resized to `side`."""
+    w, h = image.size
+    x0, y0, x1, y1 = box
+    cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+    bw = min(1.0, max((x1 - x0) * zoom, min_frac))
+    bh = min(1.0, max((y1 - y0) * zoom, min_frac))
+    bw = bh = max(bw * w, bh * h)  # square-ish region in pixels
+    bw, bh = min(bw, w), min(bh, h)
+    left = min(max(0, cx * w - bw / 2), w - bw)
+    top = min(max(0, cy * h - bh / 2), h - bh)
+    im = image.crop((int(left), int(top), int(left + bw), int(top + bh)))
+    d = ImageDraw.Draw(im)
+    lw = max(3, int(max(im.size) / 120))
+    d.rectangle([x0 * w - left, y0 * h - top, x1 * w - left, y1 * h - top], outline="#ff2d55", width=lw)
+    if max(im.size) < side:  # small regions are enlarged so they fill a phone screen
+        f = side / max(im.size)
+        im = im.resize((max(1, int(im.size[0] * f)), max(1, int(im.size[1] * f))), Image.LANCZOS)
+    im.thumbnail((side, side))
+    return im
+
+
 def plain(o):
     """json.dumps `default=`: numpy numbers and arrays become plain Python values."""
     if isinstance(o, np.generic):
