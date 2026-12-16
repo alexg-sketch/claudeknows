@@ -1,0 +1,97 @@
+# LaundryBotProto starter wiring, sheet 1 of 2: POWER (battery, charging, Pi supply, motors)
+# Render:  pip install wireviz  (needs Graphviz), then:  wireviz hardware/power.yml
+# Sheet 2 (signals.yml) has the Pi GPIO, camera and sensor wiring.
+
+metadata:
+  title: LaundryBotProto wiring, sheet 1 of 2, power
+
+options:
+  fontname: arial
+  bgcolor: WH
+
+connectors:
+  CHG:
+    type: Charging contacts (2 spring pins or copper pads on the back)
+    notes: The dock supplies 12.6 V from a 3S Li-ion CC/CV charger, 2 A.
+    pinlabels: ['+', '-']
+  D1:
+    type: Schottky diode SB560 (5 A, 60 V)
+    notes: Keeps battery power off the exposed contacts.
+    pinlabels: [A (in), K (out)]
+  BAT:
+    type: 3S Li-ion 18650 pack with BMS, XT60
+    subtype: 11.1 V nominal, 12.6 V full, 2500 mAh or more
+    pinlabels: [B+, B-]
+  F1:
+    type: Inline blade fuse holder, 7.5 A fuse
+    notes: As close to the battery as you can.
+    pinlabels: [IN, OUT]
+  MON:
+    type: INA226 current/voltage sensor (R010 shunt)
+    notes: Power side only. Its I2C wires are on sheet 2. Bridge VBS to IN- if the board has no jumper.
+    pinlabels: [IN+, IN-]
+  SW1:
+    type: Rocker power switch, 10 A 12 V DC
+    notes: Off = robot off. Charging still works when off.
+    pinlabels: [COM, 'NO']
+  BUSP:
+    type: Lever connector, + bus (WAGO 221-413)
+    pinlabels: ['+']
+  BUSN:
+    type: Lever connector, - bus (WAGO 221-415)
+    pinlabels: ['-']
+  BUCK:
+    type: DC-DC buck converter, 6-24 V in, 5.1 V 5 A out
+    notes: Set to 5.1 V before connecting the Pi.
+    pinlabels: [IN+, IN-, OUT+, OUT-]
+  PI_PWR:
+    type: Raspberry Pi 5, USB-C power input
+    notes: Add usb_max_current_enable=1 to /boot/firmware/config.txt
+    pinlabels: [VBUS, GND]
+  DRV:
+    type: TB6612FNG dual motor driver (power pins)
+    notes: Logic pins are on sheet 2.
+    pinlabels: [VM, GND, AO1, AO2, BO1, BO2]
+  ML:
+    type: Left motor, JGA25-370 12 V with Hall encoder
+    notes: Encoder pins are on sheet 2.
+    pinlabels: [M1, M2]
+  MR:
+    type: Right motor, JGA25-370 12 V with Hall encoder
+    notes: If a wheel spins backwards, swap its M1 and M2.
+    pinlabels: [M1, M2]
+
+cables:
+  W1:  {wirecount: 1, gauge: 18 AWG, length: 0.1,  colors: [RD]}
+  W2:  {wirecount: 1, gauge: 18 AWG, length: 0.1,  colors: [RD]}
+  W3:  {wirecount: 1, gauge: 18 AWG, length: 0.1,  colors: [RD]}
+  W4:  {wirecount: 1, gauge: 18 AWG, length: 0.1,  colors: [RD]}
+  W5:  {wirecount: 1, gauge: 18 AWG, length: 0.15, colors: [BK]}
+  W_CHG: {wirecount: 3, gauge: 18 AWG, length: 0.2, colors: [RD, RD, BK], category: bundle}
+  W_BUCK: {wirecount: 2, gauge: 18 AWG, length: 0.15, colors: [RD, BK]}
+  W_USBC:
+    type: USB-C pigtail
+    wirecount: 2
+    gauge: 20 AWG
+    length: 0.2
+    colors: [RD, BK]
+  W_VM: {wirecount: 2, gauge: 18 AWG, length: 0.15, colors: [RD, BK]}
+  W_ML: {wirecount: 2, gauge: 22 AWG, length: 0.2, colors: [RD, BK]}
+  W_MR: {wirecount: 2, gauge: 22 AWG, length: 0.2, colors: [RD, BK]}
+
+connections:
+  - [BAT: [1], W1: [1], F1: [1]]
+  - [F1: [2], W2: [1], MON: [1]]
+  - [MON: [2], W3: [1], SW1: [1]]
+  - [SW1: [2], W4: [1], BUSP: [1]]
+  - [BAT: [2], W5: [1], BUSN: [1]]
+  - [CHG: [1], W_CHG: [1], D1: [1]]
+  - [D1: [2], W_CHG: [2], MON: [2]]
+  - [CHG: [2], W_CHG: [3], BUSN: [1]]
+  - [BUSP: [1], W_BUCK: [1], BUCK: [1]]
+  - [BUSN: [1], W_BUCK: [2], BUCK: [2]]
+  - [BUCK: [3, 4], W_USBC: [1, 2], PI_PWR: [1, 2]]
+  - [BUSP: [1], W_VM: [1], DRV: [1]]
+  - [BUSN: [1], W_VM: [2], DRV: [2]]
+  - [DRV: [3, 4], W_ML: [1, 2], ML: [1, 2]]
+  - [DRV: [5, 6], W_MR: [1, 2], MR: [1, 2]]
