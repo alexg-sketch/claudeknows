@@ -42,6 +42,9 @@ wiring diagrams from #89 and today's 29o.
   where its saved result says "turn it on".
 - Still open: SigLIP 2 for naming objects (research 12-13); moving 29q/29s before 29o is now moot (29o is done).
 
+Authorship check (`git log --format='%h %an <%ae> | %cn <%ce> | %s'` on `main` and this branch): all commits by Claude
+(noreply@anthropic.com) or Alex (alexg-sketch, merged on GitHub). After merging, you can run the notebooks from `main`.
+
 ## 2026-12-14
 **This includes everything from PRs #55, #57-#85 (all 30 open pull requests), including #83 ("discover anything").**
 Merging this one is enough; the others will close automatically. Today's branch started from #85 (research 12-14), which
