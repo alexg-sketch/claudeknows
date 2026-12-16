@@ -166,14 +166,16 @@ def test_compare_checkpoints_hide_rows(tmp_path):
 
 
 def test_notebook_has_step_6f_behind_run_experiments():
+    # task 29o: the flags live once in the EXPERIMENTS list; the 6f cell runs that entry
     nb = json.load(open("notebooks/spatial_colab.ipynb"))
     srcs = ["".join(c["source"]) for c in nb["cells"]]
-    i = next(k for k, s in enumerate(srcs) if "--hide-p 0.3" in s)
-    assert srcs[i].startswith("if RUN_EXPERIMENTS:") and "--change hide" in srcs[i]
+    plan = next(k for k, s in enumerate(srcs) if s.lstrip().startswith("import shutil") and "EXPERIMENTS = [" in s)
+    assert '("hide", "--hide-p 0.3", "hide")' in srcs[plan]
+    i = next(k for k, s in enumerate(srcs) if s.startswith('run_experiment("hide")'))
     assert srcs[i - 1].startswith("## 6f.")
-    j = next(k for k, s in enumerate(srcs) if "--rfs-thresh 0.5 --paste-balance --out" in s)
+    assert srcs[plan].index('("hide"') > srcs[plan].index("--rfs-thresh 0.5 --paste-balance")
     save = next(k for k, s in enumerate(srcs) if s.startswith("## 8. Save"))
-    assert j < i < save
+    assert plan < i < save
 
 
 def test_retrain_args_pass_hide_through(tmp_path):
