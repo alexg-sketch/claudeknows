@@ -57,10 +57,10 @@ button:disabled{opacity:.5}
   <div id="bar"><i></i></div>
   <div id="status">Connecting to your Google Drive…</div>
   <section id="card" hidden>
-    <div class="photo"><img id="img" alt=""><span class="tag" id="tag">The thing</span></div>
+    <div class="photo"><img id="img" alt=""><span class="tag" id="tag">Close up</span></div>
     <div class="views">
-      <button id="vObj" type="button">The thing</button>
-      <button id="vWhere" type="button">Where it was</button>
+      <button id="vObj" type="button">Close up</button>
+      <button id="vWhere" type="button">Whole photo</button>
     </div>
     <div class="web" id="web"></div>
     <h2 id="q"></h2>
@@ -162,7 +162,7 @@ async function setView(v) {
   view = v;
   const q = qs[i]; if (!q) return;
   $("vObj").className = v === "object" ? "first" : ""; $("vWhere").className = v === "where" ? "first" : "";
-  $("tag").textContent = v === "object" ? "The thing" : "Where it was (red box)";
+  $("tag").textContent = v === "object" ? "Close up (red box)" : "Whole photo (red box)";
   const src = await picture(v === "object" ? q.object : q.where);
   if (qs[i] === q && view === v) { $("img").src = src || ""; $("img").alt = src ? $("tag").textContent : "Picture could not load"; }
 }

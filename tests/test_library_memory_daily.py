@@ -122,7 +122,7 @@ def test_process_answer_and_next_day_recognition(tmp_path):
     mem = ObjectMemory(store)
     stats = daily.process_objects(_objects(tmp_path, [[1, 0, 0], [0, 1, 0]]), mem, store, "walk2",
                                   day="2026-12-13", log=lambda *_: None)
-    assert stats == {"recognised": 1, "ignored": 1, "asked": 0, "dropped": 0}
+    assert stats == {"recognised": 1, "ignored": 1, "asked": 0, "dropped": 0, "already_asked": 0}
     assert ObjectMemory(store).counts()["mug"] == (2, 2)
 
 
@@ -221,3 +221,41 @@ def test_question_ids_are_never_reused(tmp_path):
     daily.answer(store, first, "dont_care")
     daily.process_objects(_objects(tmp_path, [[0, 1, 0]]), ObjectMemory(store), store, "w2", log=lambda *_: None)
     assert daily.load_questions(store)[0]["id"] == first + 1
+
+
+def test_close_up_keeps_surroundings_and_is_phone_sized():
+    im = Image.new("RGB", (960, 540), "white")
+    box = [0.50, 0.50, 0.53, 0.55]  # a small thing: ~29 x 27 pixels
+    close = discover.close_view(im, box, side=720)
+    assert max(close.size) == 720
+    # the red box is drawn, and the region is much wider than the thing itself
+    px = np.asarray(close)
+    red = (px[..., 0] > 200) & (px[..., 1] < 100)
+    ys, xs = np.nonzero(red)
+    assert red.any() and (xs.max() - xs.min()) < close.size[0] / 2
+
+
+def test_looking_again_at_a_walk_asks_only_new_things(tmp_path):
+    store = tmp_path / "s"
+    store.mkdir()
+    daily.mark_processed(store, "walk:IMG_5361.MOV:123")
+    daily.mark_processed(store, "walk:IMG_9999.MOV:5")
+    assert daily.look_again(store, ["IMG_5361"]) == 1
+    assert json.loads((store / "processed.json").read_text())["done"] == ["walk:IMG_9999.MOV:5"]
+    objs = _objects(tmp_path, [[1, 0, 0], [0, 1, 0]])
+    daily.process_objects(objs, ObjectMemory(store), store, "IMG_5361", log=lambda *_: None)
+    again = _objects(tmp_path, [[1, 0, 0], [0, 1, 0], [0, 0, 1]])
+    stats = daily.process_objects(again, ObjectMemory(store), store, "IMG_5361", log=lambda *_: None)
+    assert stats["already_asked"] == 2 and stats["asked"] == 1
+    assert len(daily.load_questions(store)) == 3
+
+
+def test_old_small_question_pictures_are_remade_for_the_phone(tmp_path):
+    store = tmp_path / "store"
+    daily.process_objects(_objects(tmp_path, [[1, 0, 0]]), ObjectMemory(store), store, "w", log=lambda *_: None)
+    q = daily.load_questions(store)[0]
+    obj = store / "questions" / f"{q['id']}_object.jpg"
+    Image.new("RGB", (160, 160)).save(obj)  # what an older run saved
+    daily.write_phone_quiz(store)
+    with Image.open(obj) as im:
+        assert max(im.size) == daily.PHONE_SIDE
