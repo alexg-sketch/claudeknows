@@ -1,5 +1,50 @@
 # Progress log
 
+## 2026-12-16
+**This includes everything from PRs #89, #90 and #92.** Merging this one is enough; the others will close
+automatically. Today's branch started from #92 (research 12-16), which already contains #90 (research 12-15) and #89
+(robot wiring diagrams); I also merged the latest `main` (the phone-quiz update, #91) so nothing clashes. `main` already
+has all the code the roadmap marks as done up to 29p and tasks 30-35; this PR adds the research notes for tasks 37-40, the
+wiring diagrams from #89 and today's 29o.
+
+**Done: task 29o, fair and affordable experiments in the spatial notebook**
+- Why: the optional experiments (6b pasted objects, 6c phone-camera effects, 6d cool-down, 6e practise keys, 6f partly
+  hidden) each cost a 45-60 minute training. With all of them on, one "Run all" needed about 5 hours of free Colab, and a
+  disconnect lost a whole experiment. Also, "helped" was decided from a single pair of trainings, which can be luck.
+- **One experiment per "Run all"** (with Drive): step 5 has a new setting `MAX_EXPERIMENTS_PER_RUN = 1`. The experiments
+  are now listed once (new step 6a). Each "Run all" first prints every saved result, runs at most one experiment that has
+  no result yet, saves its model and result in Drive `claudeknows_models/experiments/`, and ends with e.g. "4 experiments
+  left (...); they run on your next Run all". Each experiment saves its progress after every epoch, so after a disconnect
+  "Run all" continues it. A result is redone automatically if `EPOCHS` or the experiment's settings change. Without Drive,
+  everything runs in one session as before and nothing is saved.
+- **Seed twin (runs first):** trains the normal recipe again with a different random seed (`detector train --seed 1`; the
+  train/validation photos stay exactly the same) and saves how much the two copies differ on each line (validation, your
+  footage, blurred and partly hidden test photos, each object). Later experiments only count as "helped" on a line if
+  they beat that difference; otherwise the line says "no clear difference (within the X-point gap between two seeds of the
+  same recipe)". If that has not been measured yet, compare says "seed noise not measured yet" and judges as before.
+- **Several experiments at once:** with 5 experiments, the ranges are widened from 95% to 99% (the first line says "99%
+  range, 5 experiments"), so trying more ideas does not by itself give more lucky "helped" results.
+- 6b (pasted objects) now also gets a paired comparison and a keep/turn-on line like the others (it used to print a
+  report only).
+- With no new options, `detector compare` prints exactly what it did before (checked line by line against the old code).
+- Tests: 11 new (wider range for more experiments; a gain smaller than the seed gap is "no clear difference"; seed-noise
+  file measured with other settings is ignored with the message; saved results are skipped and at most one runs; `--seed 1`
+  keeps the same validation photos; the notebook runs only the seed twin on the first "Run all" and the next experiment on
+  the second, and everything without Drive) and 2 updated notebook tests. All 306 tests pass (2 skipped).
+
+**Next**
+- 29q (keep each photographer's internet photos on one side of the split), 29r (what kind of mistakes), 29s (small
+  unlabelled shoes), then 37-40 (discover-anything follow-ups).
+
+**For Alex to decide**
+- Nothing new. If you want the experiments, set `RUN_EXPERIMENTS = True` in step 5 of the spatial notebook; each "Run all"
+  then takes about 1.5-2 hours (the normal training plus one experiment), six "Run all"s in total. Switch an option on only
+  where its saved result says "turn it on".
+- Still open: SigLIP 2 for naming objects (research 12-13); moving 29q/29s before 29o is now moot (29o is done).
+
+Authorship check (`git log --format='%h %an <%ae> | %cn <%ce> | %s'` on `main` and this branch): all commits by Claude
+(noreply@anthropic.com) or Alex (alexg-sketch, merged on GitHub). After merging, you can run the notebooks from `main`.
+
 ## 2026-12-14
 **This includes everything from PRs #55, #57-#85 (all 30 open pull requests), including #83 ("discover anything").**
 Merging this one is enough; the others will close automatically. Today's branch started from #85 (research 12-14), which

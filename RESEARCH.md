@@ -3,6 +3,136 @@
 Daily notes from the research advisor. The dev routine reads the roadmap tasks tagged
 `[research YYYY-MM-DD]`; this file holds the reasoning and sources behind them.
 
+## 2026-12-16
+
+**Summary.** Two pull requests are open: #90 (research 12-15, adds tasks 37-39) and #89 (robot wiring diagrams, no code). I
+started from #90, the newest. No code has changed since 12-15, so tasks 37-39 are still waiting for the dev routine. Fresh searches
+again found **no new permissively licensed detector or depth model**: Depth Anything V2 Small and Depth Anything 3 Small stay the
+Apache-2.0 depth options (DA3 Small gives relative depth, not metres), and RF-DETR / D-FINE stay the Apache-2.0 detectors. So I
+went back to the one saved idea not yet on the roadmap: the **"same physical thing" fingerprint** (12-13 rec 2). Two new results
+sharpen it. A September 2026 one-shot wine-label benchmark found **SigLIP 2 far ahead of DINO** (94.7% vs ~34-36% top-1), the
+opposite of the Doppeldwarf statues result (DINOv2 93.1%, CLIP ~83%). Printed text on labels suits text-trained models, while plain
+shapes suit DINOv2. Alex's household things (bottles with logos, plain keys, trainers) sit in between, so **neither paper can decide
+it; only Alex's answers can.** The same wine study found that cutting background away from the crop raised DINOv2 from 35.9% to
+47.3% but barely moved SigLIP 2 (93.2% to 93.5%), so a DINOv2 fingerprint should use a **tight crop**. The comparison needs about
+two weeks of answers, so the vectors must start being recorded *now*: today `answers.jsonl` keeps neither fingerprint, and a question
+(with its `vec`) is deleted once answered, so nothing can be measured later. **One roadmap change: task 40 (record + report only).**
+
+### Recommendation (added to ROADMAP.md as task 40)
+
+**1. Record a DINOv2 fingerprint next to SigLIP on every object, question, memory view and answer, plus a report (no decisions change).**
+- What: `discover.dino_model()` with `facebook/dinov2-small` (ViT-S/14, 22M parameters, Apache-2.0 code and weights), CLS token,
+  L2-normalised, on a tight crop (`pad=0.0`). Each object gets `_id_vec` (mean of its sightings). It is stored as `id_vec` in questions,
+  in a row-aligned `id_vecs.npz` in object memory, and in `answers.jsonl` together with `vec` and the final owner.
+  `daily.fingerprint_report` does leave-one-out nearest-neighbour matching over answered rows for SigLIP, DINOv2 and their average.
+  It reports top-1 owner accuracy and the wrong-match rate at an equal auto-count share. Below 50 answered rows (3+ owners) it says
+  "not enough answers yet". Full spec in task 40.
+- Why here: every phase 3-4 decision ("is this the same thing I saw before?", auto-count, grow's training boxes) rests on this
+  fingerprint. Published evidence points both ways (Doppeldwarf for DINOv2, wine labels and CVPR 2025 ILIAS for SigLIP-family models),
+  so it has to be measured on Alex's objects. Recording costs nothing in decisions, and the answers Alex gives anyway become the test.
+  Task 39 also logs `sim`/`margin`, so the two together will show whether a switch would make auto-counting safer.
+- Expected gain: none directly. It gives a fair answer within ~2 weeks of normal use. If DINOv2 (or the average) wins by 5+ points
+  top-1, a later switch would cut wrong auto-counts and wrong groupings. Cost: one extra small model pass per crop (seconds per walk
+  on a T4), ~90 MB download in Colab, ~1.5 KB more per stored view. Effort: ~80 lines + tests. Risk: low (report only; loading failure
+  is logged and skipped). Licence: DINOv2 Apache-2.0 (Meta relicensed it from CC-BY-NC in 2023; download the official
+  `facebook/dinov2-small`, not an old re-host). **Not DINOv3** (Meta's own licence, see 12-13).
+
+### Considered but not recommended
+- **Patch-wise matching ("Patchify", WACV 2026):** comparing many small windows instead of one whole-crop fingerprint beats global
+  fingerprints for instance retrieval. Our crops are already tight object boxes from OWLv2, so most of its gain (finding the object
+  inside a big photo) is already ours, and it multiplies storage and compute. Revisit if task 40 shows both fingerprints struggling.
+- **View synthesis for one-shot enrolment (wine-label paper):** making extra rotated views of a single photo helped DINO a lot. Alex's
+  walks already give several real views per object, so not needed.
+- **Personal-object memory systems (Bring My Cup / VAP, Dec 2025-Jan 2026; VisualMem, NeurIPS 2026; VOPID, Nov 2026):** they confirm
+  the project's design (a few reference views as a non-parametric memory plus open-vocabulary detection plus embedding matching). VOPID
+  also notes that look-alike items of the same kind are still the main failure, which is what tasks 39 and 40 target. Nothing new to
+  copy; the VLM-based ones (e.g. a 27B model) are far too big for free Colab.
+- **New detectors / depth:** nothing new and permissive since 12-15. A December 2026 paper on keeping open-vocabulary meaning in
+  one-stage detectors (arXiv 2612.16873) has no released weights/licence I could confirm.
+
+### For Alex to decide
+- **Whether to add SigLIP 2 as a third column in the task 40 report.** It would show, on your own answers, whether SigLIP 2
+  (`google/siglip2-base-patch16-224`, Apache-2.0) recognises your things better than today's SigLIP, without changing anything. It
+  is your model choice, so I did not add it. If yes, it needs `max_length=64` set explicitly (see 12-13).
+- **Switching fingerprints** once the task 40 report has 50+ answers (suggested rule: switch only if top-1 improves by 5+ points).
+- Still open: SigLIP 2 for naming (12-13); moving 29q/29s before 29o (12-09); hard photos in the gold set (11-26); RF-DETR / DEIMv2
+  (10-16); Depth Anything V3 Small (10-19); SAM 3 as a third labeller (11-07).
+
+### Sources
+- Repo (#90 branch at f53e583): `claudeknows/discover.py` (`siglip_model`, `crop(pad=0.1)`, `group_sightings`, `_vec`),
+  `claudeknows/memory.py` (`vecs.npz`, `recognise`, `MAX_VIEWS = 60`), `claudeknows/daily.py` (`process_objects`, `answer` writes
+  `answers.jsonl` without vectors and removes the question).
+- Wine-label one-shot benchmark (Sep 2026; SigLIP 2-B 94.74% top-1 vs DINO ViT-S/16 34.09%, DINOv2-S 35.9% -> 47.3% with a tight SAM
+  crop): https://arxiv.org/abs/2609.33359 ; summary https://deeplearn.org/arxiv/885522/when-does-geometric-view-synthesis-help-wine-label-retrieval
+- Doppeldwarf near-identical retrieval (DINOv2 93.1%): https://arxiv.org/abs/2611.27490
+- ILIAS (CVPR 2025): https://vrg.fel.cvut.cz/ilias/
+- Patchify (WACV 2026): https://arxiv.org/abs/2512.12610 ; https://wacv.thecvf.com/virtual/2026/poster/737
+- Swiss DINO (one-shot personal object search on DINOv2): https://arxiv.org/abs/2407.07541
+- Bring My Cup / VAP: https://arxiv.org/abs/2512.20014 ; VisualMem: https://neurips.cc/virtual/2026/poster/154605 ;
+  VOPID: https://arxiv.org/abs/2611.39315
+- DINOv2 licence: https://huggingface.co/facebook/dinov2-small ;
+  https://ai.facebook.com/blog/dinov2-facet-computer-vision-fairness-evaluation/
+- Depth: https://huggingface.co/depth-anything/da3-small ; https://roboflow.com/model-licenses/depth-anything-v2
+- Note: arxiv.org could not be opened from this session (network setting), so arXiv numbers come from search summaries and mirrors.
+
+## 2026-12-15
+
+**Summary.** The blocker from the last two runs is gone: #83 (open-world discovery, tasks 30-35) and #84/#86 are now in `main`,
+and only #89 (robot wiring diagrams, no code) is open. I started from #89's branch, as the routine requires. I checked the code again:
+none of the four recommendations from 12-13 and 12-14 has been built yet. `grow.py` still uses a fixed `REPLAY_SCORE = 0.7`, replays
+only the current model's confident boxes and trains with its own simple loop. `daily.process_objects` still auto-counts on one
+nearest view >= 0.92. The quiz cap went from 15 to 40 questions per run (6a4d50d), and a phone quiz page was added (e5fbcaf).
+Fresh searches found **no new permissively licensed detector or depth model** since 12-14. RF-DETR N-L (Apache-2.0) and D-FINE/DEIM
+(Apache-2.0) are still the options; YOLO26 is AGPL-3.0 (do not use); Depth Anything 3 Small is Apache-2.0 (already noted 10-19);
+DepthART (~6M parameters, ACM MM 2026) still has no confirmed weights or licence. So today's work is to **turn three of the saved
+recommendations into roadmap tasks 37-39**. Reasoning, gains and sources are in the 12-13 and 12-14 entries below; only what changed is
+written here.
+
+### Recommendations (added to ROADMAP.md as tasks 37-39)
+
+**1. Task 37: grow runs replay the real labelled original photos and use per-object replay cut-offs** (12-14 rec 1).
+- Change from 12-14: the "ignore box" part no longer depends on 29s, which is not built yet. The unsure boxes are simply painted
+  with the photo's mean colour inside `grow.py`, the same idea as 29s(c), so task 37 can be done on its own.
+- Why first: it removes the main cause of forgetting ("background shift"). Without it, `my_things.pt` will probably keep failing the
+  gold-set gate, so Alex's named things never reach the detector. Effort ~50 lines + tests; risk low (the gate is unchanged).
+
+**2. Task 38: grow runs use `train_detector`, the main recipe** (12-14 rec 2).
+- Change from 12-14: written so the dev routine adds a `classes` argument to `train_detector` with a byte-identical default. It also
+  converts grow's `(path, boxes)` tuples to `DetSample`, because `train_detector` takes `DetSample`s.
+- Why: mixed precision, warm-up + cosine, early stopping and resume after a Colab disconnect, with one training loop to maintain
+  instead of two. Effort ~60 lines; risk low.
+
+**3. Task 39: auto-count a sighting only with a clear margin over the runner-up, plus spot-check audits** (12-13 rec 1).
+- Change from 12-13: the cap is now 40 questions, so the audit allows up to 3 per day (was 2 of 15). Audits appear on the new
+  phone quiz page like any other question. A typed *different* name also counts as an audit "no".
+- Why: auto-counted sightings go straight into grow's training data. The margin rule cut false acceptances ~3x in the near-identical
+  objects study cited on 12-13.
+
+### Considered but not recommended
+- **DINOv2 "identity" fingerprint (12-13 rec 2):** still worth measuring, but it was left out today to stay within the 3-change limit.
+  Task 39's logged `sim`/`margin` values will also make that measurement fairer later. Next research run.
+- **Smarter choice of which 40 questions to ask (open-set active learning, e.g. "Revisiting Unknowns", arXiv 2603.07898; ALOE,
+  2411.06353):** these papers pick moderately uncertain, diverse samples. "Most-seen first" is a sensible start for a home with a few
+  hundred objects. Revisit once Alex's answer log shows many skipped or "don't care" questions.
+- **Question fatigue with 40 questions:** studies disagree (Hata et al. CSCW 2017: accuracy on yes/no crowd tasks is stable over time;
+  Liao et al. 2025: more mistakes at the start and end of long shifts, measured over hours). 40 yes/no taps take a few minutes, well
+  below where fatigue was seen. No change. Task 39's audits will show it if answers get sloppy.
+- **YOLO26:** AGPL-3.0, so not allowed for possible commercial use.
+
+### For Alex to decide
+- Nothing new. Still open from earlier entries: SigLIP 2 and the fingerprint switch (12-13); moving 29q/29s before 29o (12-09); hard
+  photos in the gold set (11-26); RF-DETR / DEIMv2 (10-16); Depth Anything V3 Small (10-19); SAM 3 as a third labeller (11-07).
+
+### Sources
+- Repo (`main` at 8555311 + #89): `claudeknows/grow.py` (`REPLAY_SCORE`, `add_replay`, `train`), `claudeknows/daily.py`
+  (`QUESTIONS_PER_DAY = 40`, `SURE = 0.92`), `claudeknows/memory.py` (`recognise`), `claudeknows/detector.py` (`train_detector`).
+- Licences: https://roboflow.com/blog/best-commercially-usable-object-detection-models ; YOLO26 (AGPL):
+  https://learnopencv.com/yolov26-real-time-deployment/ ; Depth Anything 3 Small: https://huggingface.co/depth-anything/da3-small ;
+  DepthART report: https://finance.sina.cn/stock/jdts/2026-10-07/detail-iniuksym4764240.d.html
+- Open-set active learning: https://arxiv.org/abs/2603.07898 ; https://arxiv.org/abs/2411.06353 ; https://arxiv.org/abs/2502.19691
+- Annotator fatigue: Hata et al. https://arxiv.org/abs/1609.04855 ; Liao et al. https://arxiv.org/abs/2504.09341
+- Earlier entries for tasks 37-39: 2026-12-14 (PseDet, RCLPOD, One-Shot Replay) and 2026-12-13 (margin rule, audits).
+
 ## 2026-12-14
 
 **Summary.** Nothing has been merged since 12-13. The same 28 pull requests are open, and #82 and #83 still conflict. I started
