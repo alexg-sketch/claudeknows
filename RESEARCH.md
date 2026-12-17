@@ -3,6 +3,72 @@
 Daily notes from the research advisor. The dev routine reads the roadmap tasks tagged
 `[research YYYY-MM-DD]`; this file holds the reasoning and sources behind them.
 
+## 2026-12-17
+
+**Summary.** Four pull requests are open: #93 (dev 12-16, task 29o), which already contains #92 (research 12-16), #90 (research
+12-15) and #89 (wiring diagrams). I started from #93, the newest. Tasks 29q-29s and 37-40 are still waiting for the dev routine, so
+the queue is already long. Fresh searches again found **no new permissively licensed detector or depth model**: RF-DETR N-L and
+D-FINE/DEIM stay the Apache-2.0 detectors, YOLO26 is AGPL-3.0, Depth Anything V2 Small (and its metric-indoor Small) and Depth
+Anything 3 Small stay Apache-2.0, and Apple's Depth Pro 2 S is research-only. Today I looked at a gap in the open-world code that no
+earlier entry covered: **how `discover.group_sightings` decides that boxes in different photos are the same thing.** It uses only the
+SigLIP fingerprint. But walk and robot photos are a *time-ordered* sequence (one per second), and an object barely moves between
+neighbouring photos. When Alex walks past a bottle, its look changes with the angle, so its fingerprint can drop below 0.88 and one
+bottle becomes two or three "objects". That means duplicate quiz questions, and each copy gets fewer varied views (the views that teach
+"any angle"). Video work handles this in the same way: link detections in neighbouring frames into short tracks first, then compare
+tracks. Track-consistency clustering (ODCT), must-link rules in video face clustering, and the 2026 EPIC-Kitchens zero-shot object
+re-identification study all do this. That study's pipeline adds an overlap (IoU) term to appearance similarity as one of four
+stages, together lifting mAP from 45.3% to 52.8%. The project already uses this idea for learning-loop questions (29c), but not in the
+open-world grouping. **One roadmap change: task 41.**
+
+### Recommendation (added to ROADMAP.md as task 41)
+
+**1. Link sightings in neighbouring photos into short tracks before grouping by fingerprint.**
+- What: `discover.link_tracks` joins a box to a track whose last box is 1-2 photos earlier, overlaps it (IoU >= 0.2) and still looks
+  fairly alike (cosine >= 0.75, looser than the 0.88 used between far-apart photos). One box per photo per track, max 8 photos per
+  track. `group_sightings` then merges *tracks* by their average fingerprint with today's 0.88 rule and today's "never two boxes of one
+  photo" rule. `link=0` gives exactly today's result. Full spec in task 41.
+- Why here: Alex's third goal is "any angle". A track carries the object through the angle change, so the averaged fingerprint and the
+  saved views cover more angles. Fewer duplicate objects also means fewer wasted places among the 40 daily questions, and fewer chances
+  that the same bottle is answered twice under two names.
+- Expected gain: not measurable from papers for this setting. The ODCT and face-clustering results and the EPIC-Kitchens IoU stage
+  show position/time clues help, but each paper uses a different setup. The new log line ("N objects, M without linking") will show
+  the effect on Alex's own walks. Effort: ~70 lines + tests, no new model, no extra Colab time. Risk: low-medium. A track could drift
+  from an object onto a neighbour (keys next to a wallet). The 0.75 appearance check against the *last* box, the IoU check and the
+  8-photo cap limit this, and the merge step between tracks stays as strict as today. Licence: no new code or weights.
+- Order: after 37-40. It touches the same `discover.py`/`daily.py` code as 39 and 40, and those two are already specified.
+
+### Considered but not recommended
+- **k-reciprocal re-ranking (EPIC-Kitchens ReID stage 4):** helps big galleries. Alex's object memory is small (a few names, <= 60
+  views each), and task 39's margin rule already guards against near ties. Not worth it yet.
+- **Fusing SAM 3 + DINOv2 + CLIP fingerprints (same study):** three models per crop is heavy for free Colab. Task 40 already measures
+  DINOv2 against SigLIP on Alex's answers, so wait for that report. SAM 3's licence was discussed 11-07.
+- **Learned association models (MASA, CVPR 2024; SAM2-OV, AAAI 2026; GOVTrack, CVPR 2026):** built for dense video at 25-30 fps.
+  Our photos are one per second and thinned, so simple box overlap plus fingerprint is enough. MASA's licence could not be confirmed
+  from search results.
+- **Generalizable everyday-object re-ID (arXiv 2612.09282, Dec 2026) and REMIND indoor re-ID for robots (arXiv 2607.09267):**
+  relevant to the robot phase, but I could only see reference lists, not methods or licences. Recheck when arxiv.org is reachable.
+- **New detectors/depth:** nothing new and permissive (see summary).
+
+### For Alex to decide
+- Nothing new. Still open: SigLIP 2 as a third column in the task 40 report and the fingerprint switch (12-16, 12-13); hard photos in
+  the gold set (11-26); RF-DETR / DEIMv2 (10-16); Depth Anything V3 Small (10-19); SAM 3 as a third labeller (11-07).
+
+### Sources
+- Repo (#93 branch at cc9a22e): `claudeknows/discover.py` (`group_sightings`, `SAME_OBJECT = 0.88`, `photo_list` sorted + thinned to
+  200), `claudeknows/frames.py` (`<video>__f0001.jpg` in time order), `pi/record.py` (`HHMMSS_micro.jpg`),
+  `notebooks/daily_discovery.ipynb` (1 photo/s per walk, `discover` per walk), task 29c (question tracks, research 11-16).
+- Zero-shot object re-identification in egocentric kitchen videos (May 2026; 45.3% -> 52.8% mAP with background suppression, fusion,
+  IoU-augmented similarity, re-ranking): https://arxiv.org/abs/2605.26383 ; https://chatpaper.com/paper/286860
+- ODCT, online deep clustering with video track consistency: https://arxiv.org/abs/2206.03086
+- Video face clustering with must-link / cannot-link: https://arxiv.org/abs/1903.01000
+- VVitCutLER (temporal consistency for unsupervised video object discovery, 2026): https://arxiv.org/abs/2605.17584
+- MASA: https://github.com/siyuanliii/masa ; SAM2-OV: https://ojs.aaai.org/index.php/AAAI/article/view/37301 ;
+  GOVTrack: https://openaccess.thecvf.com/content/CVPR2026F/papers/Qian_GOVTrack_Towards_Generative_Open-Vocabulary_Multi-Object_Tracking_CVPRF_2026_paper.pdf
+- Everyday-object re-ID: https://arxiv.org/abs/2612.09282 ; REMIND: https://arxiv.org/abs/2607.09267
+- Licences: https://roboflow.com/blog/best-commercially-usable-object-detection-models ; https://huggingface.co/apple/DepthPro2-S ;
+  https://huggingface.co/depth-anything/da3-small ; https://huggingface.co/depth-anything/Depth-Anything-V2-Small
+- Note: arxiv.org could not be opened from this session (network setting), so paper details come from search summaries.
+
 ## 2026-12-16
 
 **Summary.** Two pull requests are open: #90 (research 12-15, adds tasks 37-39) and #89 (robot wiring diagrams, no code). I
