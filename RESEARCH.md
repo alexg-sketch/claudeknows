@@ -3,6 +3,97 @@
 Daily notes from the research advisor. The dev routine reads the roadmap tasks tagged
 `[research YYYY-MM-DD]`; this file holds the reasoning and sources behind them.
 
+## 2026-12-18
+
+**Summary.** Five pull requests are open. The newest, #94 (research 12-17), already contains #93 (dev 12-16), #92, #90 and
+#89, so I started from #94. Tasks 29q-29s and 37-41 still wait for the dev routine. Fresh searches again found **no new
+permissively licensed detector or depth model** (RF-DETR, D-FINE/DEIM, RT-DETR stay the Apache-2.0 detectors; Depth Anything V2
+Small and its metric-indoor Small stay the Apache-2.0 depth models; Apple Depth Pro 2 S is research-only, see 12-17). Today I
+looked at the one part of the project no research entry has covered yet: **the Raspberry Pi code** (`pi/record.py`,
+`pi/recognise.py`, `claudeknows/export_pi.py`, tasks 34-35). Alex added robot wiring diagrams on 12-14, so the robot is coming.
+I found two problems. **(1) The Pi filming script will probably throw away nearly all of its photos.** It measures sharpness
+on the full 1920x1080 camera picture with the threshold 60. The rest of the project measures it on a 256 px copy (task 29i), because
+a bigger picture of the same scene scores much lower. I checked this: one synthetic test scene scored 27 at 1920 px (below 60, so
+"blurry"), 182 at 960 px and 1,413 at 256 px. The camera also lets auto-exposure use long shutter times in a dim room, which smears
+photos once the robot (or Alex carrying the Pi) moves. **(2) The Pi model is never checked at the size it runs at.** The detector is
+trained on 640x960 photos, but the Pi export runs it at 320x480. Objects are then half as big as in training, and studies on
+train/test scale differences (SNIP, "fixing the train-test resolution discrepancy") report clear drops when they differ, worst for
+small objects. Today nothing measures that drop. The per-object cut-offs saved for the Pi were also chosen at full size. Torchvision's
+own low-resolution version of this exact model (`fasterrcnn_mobilenet_v3_large_320_fpn`, same weights layout) also keeps only 150
+candidate boxes instead of 1,000, which saves a lot of the second stage's work. The export keeps all 1,000. **Two roadmap changes:
+tasks 42 and 43.**
+
+### Recommendations
+
+**1. Pi filming: judge sharpness like the rest of the project, cap the shutter time, log what the camera did (task 42).**
+- What: `record.sharpness` scores a copy shrunk to 256 px (long side, `INTER_AREA`), as `frames.blur_score` does (threshold 60
+  unchanged; `record.py` stays standalone, so copy the constant). A new `--max-exposure-ms` (default 16, about 1/60 s; 0 = the
+  camera's own choice) sets libcamera's `FrameDurationLimits` maximum after `cam.start()`. libcamera documents that this maximum
+  caps the shutter time auto-exposure may choose, and auto-exposure raises gain instead. Each photo's `ExposureTime`,
+  `AnalogueGain` and sharpness (from `capture_request()` metadata) go into `footage/<date>/log.csv`. The end-of-run line says how
+  many photos were kept, how many were dropped as blurry and how many as repeats, plus the median shutter time and gain.
+- Why here: phase 5 (robot films daily) feeds the whole discovery loop. If almost every photo fails the sharpness check, the
+  daily notebook gets nothing and nobody can tell why. Capping the shutter time attacks motion blur at the source. The 29e "phone
+  camera" augmentation only teaches the detector to cope with blur. It does not make the robot's photos sharper.
+- Expected gain: in the synthetic test above, the current check rejects a sharp 1080p scene. After the fix the same check means
+  the same thing as for phone walks. The shutter cap trades blur for some noise in dim rooms; the log shows which way to tune it.
+  Effort: ~40 lines + tests. Risk: low. If `set_controls` fails on some camera, log it and carry on. Licence: no new code
+  (picamera2 is BSD-2-Clause and already used).
+
+**2. Pi export: fewer candidate boxes, and a check of accuracy and speed at the Pi size (task 43, report only).**
+- What: `export_pi.export(..., proposals=150)` sets the region-proposal "testing" limits (`model.rpn._pre_nms_top_n["testing"]`,
+  `_post_nms_top_n["testing"]`) to 150, as torchvision's 320 model does, and records it in the json. New `export_pi.check(...)`
+  scores the same photos (the gold set in the grow notebook) twice. First at the checkpoint's own size with 1,000 candidates, then
+  with the Pi settings. It prints AP@0.5 and recall at the saved cut-offs per object and per size bin (near/middle/far). It also
+  checks that the ONNX file gives the same boxes as PyTorch (within 2 px for scores > 0.5) and times the ONNX model on CPU with 4
+  threads (the Pi 5 has 4 cores). The result is saved under `"check"` in the json and printed as plain lines, e.g. "At the Pi size
+  the model finds 81% of what it finds at full size (far objects: 52%)".
+- Why here: phase 6 (live on the Pi) only makes sense if we know how much the smaller size costs, and today the json's cut-offs and
+  the README promise ("a few frames per second") are untested. This tells Alex whether the Pi version is good enough or needs its own
+  training at the Pi size (see "For Alex to decide").
+- Expected gain: fewer candidate boxes should make the second stage several times cheaper (it runs once per candidate), at little
+  accuracy cost. The check says whether that holds. No benchmark of this exact model on a Pi 5 was found, and published Pi 5 numbers
+  for other CNNs differ about 3x between sources, so the check measures speed instead of guessing. Effort: ~70 lines + tests. Risk:
+  low (report only; if 150 candidates lose more than 1 point of overall AP, it says so and keeps 1,000). Licence: torchvision
+  BSD-3-Clause, onnxruntime MIT.
+
+### Considered but not recommended
+- **INT8 quantisation of the Pi model (onnxruntime static QDQ):** a Pi 5 write-up shows static INT8 helps CNNs, while dynamic
+  quantisation barely does. But a two-stage Faster R-CNN with RoIAlign is awkward to quantise, and we do not yet know the
+  speed at float32. Revisit once task 43 reports the time per photo.
+- **Switching the Pi to a one-stage detector (YOLO26 / Arm-optimised RT-DETR):** YOLO26 is AGPL-3.0. Arm's RT-DETR-L Pi package
+  needs a new training pipeline. That would change Alex's detector choice, so it is not for me to add.
+- **Training the main model at several sizes (multi-scale) so it also works at 320 px:** may be the right fix, but only if task 43
+  shows a big drop. Listed under "For Alex to decide".
+- **New detectors / depth models:** nothing new and permissive since 12-17.
+
+### For Alex to decide
+- **If task 43 shows a big drop at the Pi size** (say, under 80% of full-size AP, or far objects under 50%): whether to train a
+  separate Pi version at 320x480 (or train with random sizes 320-640). That would be a second model to keep, so it is your call.
+- Still open: SigLIP 2 as a third column in the task 40 report and the fingerprint switch (12-16, 12-13); hard photos in the gold
+  set (11-26); RF-DETR / DEIMv2 (10-16); Depth Anything V3 Small (10-19); SAM 3 as a third labeller (11-07).
+
+### Sources
+- Repo (#94 branch at d4deaf3): `pi/record.py` (`BLUR_MIN = 60` on the full 1920x1080 picture, `create_still_configuration`, no
+  exposure limit), `pi/recognise.py`, `claudeknows/export_pi.py` (`PI_SIZE = (320, 480)`, cut-offs copied from the checkpoint),
+  `claudeknows/frames.py` (`BLUR_SIDE = 256`, task 29i), `claudeknows/detector.py` (`IMAGE_SIZE = (640, 960)`),
+  `notebooks/grow_detector.ipynb` (export step).
+- Own check (OpenCV 4, synthetic scene, variance of the Laplacian): sharp 27.4 / 182.1 / 1412.7 and 15 px motion blur
+  14.2 / 95.8 / 953.8 at 1920 / 960 / 256 px.
+- torchvision `faster_rcnn.py` (320 variant: `min_size` 320, `max_size` 640, `rpn_pre/post_nms_top_n_test` 150; COCO box mAP
+  22.8 at 0.72 GFLOPs vs 32.8 at 4.49 GFLOPs): https://github.com/pytorch/vision/blob/main/torchvision/models/detection/faster_rcnn.py
+- SNIP, scale differences between training and testing: https://arxiv.org/abs/1711.08189 ; Fixing the train-test resolution
+  discrepancy: https://arxiv.org/abs/1906.06423 ; small-object annotation and test-time upscaling: https://arxiv.org/abs/2412.05611
+- libcamera `FrameDurationLimits` caps the auto-exposure shutter: https://patchwork.libcamera.org/series/1537/mbox ;
+  https://lists.libcamera.org/pipermail/libcamera-devel/2021-January/016209.html ; libcamera AE design:
+  https://docs.libcamera.org/master/design/ae.html ; picamera2 manual:
+  https://pip-assets.raspberrypi.com/categories/786-raspberry-pi-camera-module-3/documents/RP-008156-DS-2-picamera2-manual.pdf
+- ONNX Runtime INT8 on Pi 5 (static vs dynamic): https://zenn.dev/ux_xu/articles/ort-int8-ptq-cnn ; other Pi 5 numbers:
+  https://dev.to/tildalice/raspberry-pi-5-vs-jetson-nano-mobilenet-inference-38ms-gap-1hb5 ; Arm RT-DETR on Pi 5:
+  https://huggingface.co/Arm/rtdetr-l-onnx-raspberry
+- Licences: https://roboflow.com/blog/best-commercially-usable-object-detection-models ;
+  https://huggingface.co/depth-anything/Depth-Anything-V2-Small ; https://huggingface.co/apple/DepthPro2-S
+
 ## 2026-12-17
 
 **Summary.** Four pull requests are open: #93 (dev 12-16, task 29o), which already contains #92 (research 12-16), #90 (research
