@@ -45,6 +45,7 @@ NEGATIVE = "empty"  # background-only photos: no boxes, taught as "nothing here"
 SOURCES = ("web", "own")
 BOXES_FILE = "boxes.json"
 DISTANCES_FILE = "distances.json"
+SPLIT_VERSION = 2  # 2 = one photographer's internet photos stay on one side (task 29q)
 DIST_NAME = re.compile(
     r"^(?P<obj>water_bottle|keys|shoes)[ _-]+(?P<m>\d+(?:[.,]\d+)?)\s*m(?![a-z])", re.I)
 
@@ -165,7 +166,7 @@ def download_all(out="data/detection", cap=300, objects=None, credits=True, log=
     if negatives:
         saved[NEGATIVE] = download_negatives(out, negatives, log=log)
     if credits:
-        openimages.write_credits(web, saved)
+        openimages.write_credits(web, saved, log=log)
     return saved
 
 
@@ -308,13 +309,83 @@ def _descriptor(paths, n=5):
     return np.mean(thumbs, axis=0)
 
 
-def scene_groups(samples, threshold=0.08):
+_PHOTOGRAPHERS = {}  # web dir -> (mtime, {image_id: profile URL}) cache
+_WARNED_NO_PHOTOGRAPHERS = set()
+NO_PHOTOGRAPHERS = "no photographer list: internet photos split one by one (as before)"
+
+
+def load_photographers(web_dir):
+    """{image_id: photographer profile URL} from `web/photographers.json`, or None if missing."""
+    f = Path(web_dir) / openimages.PHOTOGRAPHERS_FILE
+    try:
+        mtime = f.stat().st_mtime
+    except OSError:
+        return None
+    hit = _PHOTOGRAPHERS.get(str(f))
+    if hit and hit[0] == mtime:
+        return hit[1]
+    try:
+        data = json.loads(f.read_text())
+    except (OSError, ValueError):
+        return None
+    _PHOTOGRAPHERS[str(f)] = (mtime, data)
+    return data
+
+
+def _photographer_unit(folder, url):
+    return f"photographer:{folder}:" + hashlib.sha1(url.encode()).hexdigest()[:8]
+
+
+def photographer_of(sample):
+    """Split unit of an internet photo by a known photographer (`photographer:<folder>:<hash>`),
+    else None. Negatives and Alex's footage always None."""
+    if sample.source != "web" or sample.folder not in FOLDERS:
+        return None
+    who = load_photographers(Path(sample.path).parent.parent)
+    url = who.get(Path(sample.path).stem) if who else None
+    return _photographer_unit(sample.folder, url) if url else None
+
+
+def photographer_units(samples, log=print):
+    """Task 29q: {group: unit} for internet photos whose photographer has 2+ photos in the SAME
+    object folder (others keep their own group). Missing photographers.json: {} and one log line."""
+    members = {}
+    for s in samples:
+        if s.source != "web" or s.folder not in FOLDERS:
+            continue
+        web_dir = Path(s.path).parent.parent
+        if load_photographers(web_dir) is None:
+            if log and str(web_dir) not in _WARNED_NO_PHOTOGRAPHERS:
+                _WARNED_NO_PHOTOGRAPHERS.add(str(web_dir))
+                log(NO_PHOTOGRAPHERS)
+            continue
+        unit = photographer_of(s)
+        if unit:
+            members.setdefault(unit, set()).add(s.group)
+    return {g: u for u, gs in members.items() if len(gs) > 1 for g in gs}
+
+
+def photographer_summary(samples):
+    """Plain line for the report: how many photographers' photos are kept together."""
+    units = photographer_units(samples, log=None)
+    if not units:
+        return None
+    sizes = {}
+    for u in units.values():
+        sizes[u] = sizes.get(u, 0) + 1
+    return (f"internet photos: {len(sizes)} photographers with 2+ photos kept together "
+            f"(largest: {max(sizes.values())} photos)")
+
+
+def scene_groups(samples, threshold=0.08, log=print):
     """Map each of Alex's videos/photos to a scene id; same-looking backgrounds share one.
 
     Two videos filmed in the same room look alike, so splitting them across train and
     test would flatter the scores. A video's descriptor is its mean 16x16 thumbnail;
     videos whose descriptors differ by less than `threshold` (mean absolute difference,
-    0..1) are merged (single linkage). Open Images photos stay one group each.
+    0..1) are merged (single linkage). Open Images photos stay one group each, except
+    that one photographer's photos in the same object folder share one unit when
+    `web/photographers.json` exists (task 29q, `photographer_units`).
     Returns {group: scene id}.
     """
     import numpy as np
@@ -337,9 +408,10 @@ def scene_groups(samples, threshold=0.08):
             if float(np.abs(desc[a] - desc[b]).mean()) < threshold:
                 parent[find(b)] = find(a)
     scenes = {g: f"scene_{find(g)}" for g in names}
+    units = photographer_units(samples, log=log)
     for s in samples:
         if s.source != "own":
-            scenes[s.group] = s.group
+            scenes[s.group] = units.get(s.group, s.group)
     return scenes
 
 
@@ -391,19 +463,30 @@ def _split_detection(samples, test_frac, seed, scenes, log):
     if scenes:
         own = {scenes[s.group] for s in samples if s.source == "own"}
         n_videos = len({s.group for s in samples if s.source == "own"})
-        if len(own) < 2 and n_videos > 1:
+        use_own = not (len(own) < 2 and n_videos > 1)
+        if not use_own:
             log("all of your videos look like ONE scene: splitting by video instead")
         else:
             for scene in sorted(own):
                 members = sorted(g for g, sc in scenes.items() if sc == scene and g != scene)
                 if len(members) > 1:
                     log(f"{scene}: {', '.join(members)}")
+        # internet photos by one photographer (task 29q) are one unit too
+        web_units = {s.group: scenes[s.group] for s in samples
+                     if s.source == "web" and scenes.get(s.group, s.group) != s.group}
+        if use_own or web_units:
+            def unit(s):
+                if s.source == "own":
+                    return scenes[s.group] if use_own else s.group
+                return web_units.get(s.group, s.group)
             # a scene is one unit (labelled by its first sample's folder) so it can't straddle the split
             first = {}
             for s in samples:
-                first.setdefault(scenes[s.group], s.label)
-            moved = [replace(s, group=scenes[s.group], label=first[scenes[s.group]])
-                     if s.source == "own" else s for s in samples]
+                first.setdefault((s.source, unit(s)), s.label)
+            moved = [replace(s, group=unit(s), label=first[(s.source, unit(s))])
+                     if (s.source == "own" and use_own) or (s.source == "web" and s.group in web_units)
+                     else s
+                     for s in samples]
             by_path = {s.path: s for s in samples}
             train, test = split_by_group(moved, test_frac, seed)
             return [by_path[s.path] for s in train], [by_path[s.path] for s in test]

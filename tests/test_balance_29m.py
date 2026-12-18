@@ -181,11 +181,13 @@ def test_balance_decision_rule():
 
 
 def test_notebook_has_step_6e_behind_run_experiments():
+    # task 29o: the flags live once in the EXPERIMENTS list; the 6e cell runs that entry
     nb = json.load(open("notebooks/spatial_colab.ipynb"))
     srcs = ["".join(c["source"]) for c in nb["cells"]]
-    i = next(k for k, s in enumerate(srcs) if "--rfs-thresh 0.5 --paste-balance" in s)
-    assert srcs[i].startswith("if RUN_EXPERIMENTS:") and "--change balance" in srcs[i]
+    plan = next(k for k, s in enumerate(srcs) if s.lstrip().startswith("import shutil") and "EXPERIMENTS = [" in s)
+    assert '("balance", "--rfs-thresh 0.5 --paste-balance", "balance")' in srcs[plan]
+    i = next(k for k, s in enumerate(srcs) if s.startswith('run_experiment("balance")'))
     assert srcs[i - 1].startswith("## 6e.")
-    j = next(k for k, s in enumerate(srcs) if "--cooldown-epochs 2 --out" in s)
+    assert srcs[plan].index('("balance"') > srcs[plan].index("--cooldown-epochs 2")
     save = next(k for k, s in enumerate(srcs) if s.startswith("## 8. Save"))
-    assert j < i < save
+    assert plan < i < save

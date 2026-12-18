@@ -198,8 +198,16 @@ def download_object(name, candidates, out_dir, cap, image_url=IMAGE_URL,
     return saved
 
 
-def write_credits(web_dir, saved, meta_url=META_URL, opener=urllib.request.urlopen):
-    """Write CREDITS.md with photographer + licence for every saved photo."""
+PHOTOGRAPHERS_FILE = "photographers.json"
+
+
+def write_credits(web_dir, saved, meta_url=META_URL, opener=urllib.request.urlopen, log=None):
+    """Write CREDITS.md with photographer + licence for every saved photo.
+
+    Also writes `photographers.json` ({image_id: photographer profile URL}) from the same rows
+    (task 29q), so one photographer's photos can be kept on one side of the train/test split,
+    and logs per folder how many photographers have 2+ photos there.
+    """
     ids = {i for v in saved.values() for i in v}
     found = {}
     for row in csv.reader(_lines(meta_url, opener)):
@@ -222,6 +230,16 @@ def write_credits(web_dir, saved, meta_url=META_URL, opener=urllib.request.urlop
         lines.append("")
     path = Path(web_dir) / "CREDITS.md"
     path.write_text("\n".join(lines), encoding="utf-8")
+    who = {i: r[5] for i, r in found.items() if r[5]}
+    (Path(web_dir) / PHOTOGRAPHERS_FILE).write_text(json.dumps(who, indent=0, sort_keys=True))
+    for obj, ids_ in saved.items():
+        counts = {}
+        for i in ids_:
+            if i in who:
+                counts[who[i]] = counts.get(who[i], 0) + 1
+        shared = [n for n in counts.values() if n > 1]
+        if log and shared:
+            log(f"{obj}: {len(shared)} photographers with 2+ photos (largest: {max(shared)} photos)")
     return path
 
 
@@ -241,7 +259,7 @@ def download_all(out="data/objects", cap=300, objects=None, credits=True, log=pr
         cache.write_text(json.dumps(cands))
     saved = {o: download_object(o, cands[o], web / o, cap, log=log) for o in objects}
     if credits:
-        write_credits(web, saved)
+        write_credits(web, saved, log=log)
     return saved
 
 
