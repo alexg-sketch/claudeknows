@@ -1,5 +1,41 @@
 # Progress log
 
+## 2026-12-18
+**This includes everything from PRs #89, #90, #92, #93, #94 and #95.** Merging this one is enough; the others will
+close automatically. Today's branch started from #95 (research 12-18), which already contains #94, #93 (yesterday's dev
+work), #92, #90 and #89. `main` already has all the code the roadmap marks as done up to 29p and tasks 30-35; 29o and the
+research notes for tasks 37-43 come in with this PR.
+
+**Done: task 29q, keep each photographer's internet photos on one side of the split**
+- Why: many Open Images photos come from the same Flickr photographer (same event, room or keyring, minutes apart). Until
+  now every internet photo was split on its own, so about a third of the key test photos had a near-twin by the same
+  photographer in training. That made the keys test and validation scores look better than they really are.
+- The downloader now also writes `web/photographers.json` (which photographer took each photo), from the credits data it
+  already reads, so nothing extra is downloaded. It logs per object how many photographers have 2+ photos.
+- The train/test split (and the validation split) now keeps all photos by one photographer in the same object folder
+  together, on one side. Range estimates (the "95% range" in reports) also resample them together.
+- `detector report` prints "split version 2" and, e.g., "internet photos: 14 photographers with 2+ photos kept together
+  (largest: 33 photos)". Every trained model records `split_version` in its training stats.
+- **Scores before and after this change cannot be compared** (the test photos changed). Saved experiment results and
+  the seed-noise file from 29o are therefore treated as out of date and run again on the next "Run all" ("out of date
+  (other settings or photo split)"). This does not change the learning loop's recipe or the gold set.
+- If `photographers.json` is missing (photos downloaded before today, or a frozen 29d photo set made before today), it
+  prints once "no photographer list: internet photos split one by one (as before)" and splits exactly as before.
+- Tests: 7 new (one photographer's 3 key photos are always on the same side for seeds 0-9, in validation splits too;
+  without the file the split is identical to before; a photographer in two folders does not merge the folders; range
+  resampling keeps them together; the downloader writes the file; old experiment results and seed-noise files are re-run;
+  training records the split version). All tests pass (see the PR for the count).
+
+**Next**
+- 29r (what kind of mistakes the model makes), 29s (small unlabelled shoes), then 37-43.
+
+**For Alex to decide**
+- Your frozen training-photo set (if the notebook made one before today) has no photographer list, so the old split
+  stays until the photos are downloaded fresh. I can make it read the photographer from the credits file that is already
+  in that set instead (no download, takes effect immediately, but changes your test photos now). Say "use the credits
+  file" if you want that; otherwise nothing to do.
+- Still open: SigLIP 2 for naming objects (research 12-13).
+
 ## 2026-12-16
 **This includes everything from PRs #89, #90 and #92.** Merging this one is enough; the others will close
 automatically. Today's branch started from #92 (research 12-16), which already contains #90 (research 12-15) and #89

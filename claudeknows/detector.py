@@ -26,7 +26,8 @@ from .autobox import iou
 from .composite import CompositePaste, crop_pool
 from .detection_data import (DetectionDataset, collate, load_distance_photos, scan_detection,
                              scan_negatives, scene_groups,
-                             split_detection)
+                             split_detection, SPLIT_VERSION, photographer_of,
+                             photographer_summary)
 from .objects import OBJECT_NAMES
 
 SIZE_BINS = (("far (small)", 0.0, 0.03), ("middle", 0.03, 0.15), ("near (big)", 0.15, 1.01))
@@ -664,7 +665,8 @@ def train_detector(train_samples, epochs=10, batch_size=4, lr=None, pretrained=T
         model.load_state_dict(ema.module.state_dict())
     if stats is not None:
         stats.update(val_map=val_history, best_epoch=best_epoch or len(history),
-                     epochs_run=len(history), device=device_name(device), amp=bool(amp))
+                     epochs_run=len(history), device=device_name(device), amp=bool(amp),
+                     split_version=SPLIT_VERSION)
         if cooldown_epochs > 0:
             stats["cooldown"] = {k: v for k, v in cool.items() if k != "run"}
         if rfs is not None:
@@ -990,8 +992,11 @@ def build_report(results, classes=OBJECT_NAMES):
 
 
 def _group_key(sample):
-    """Photos from one video count as one unit; an internet photo is its own unit."""
-    return ("own", sample.group) if sample.source == "own" else ("web", str(sample.path))
+    """Photos from one video count as one unit; an internet photo is its own unit, except that
+    one photographer's photos in the same folder are one unit (task 29q, photographers.json)."""
+    if sample.source == "own":
+        return ("own", sample.group)
+    return ("web", photographer_of(sample) or str(sample.path))
 
 
 def _boot_scores(results, classes, n, seed, paired_with=None):
@@ -1261,8 +1266,10 @@ NOISE_MISSING = "seed noise not measured yet: judged on the range alone"
 
 
 def noise_meta(epochs=None, snapshot=None, baseline_flags=""):
-    """What a seed-noise file / verdict was measured with (task 29o); a different value = re-run."""
-    return {"epochs": epochs, "snapshot": snapshot, "baseline_flags": baseline_flags or ""}
+    """What a seed-noise file / verdict was measured with (task 29o); a different value = re-run.
+    `split_version` (task 29q): another train/test split gives incomparable scores."""
+    return {"epochs": epochs, "snapshot": snapshot, "baseline_flags": baseline_flags or "",
+            "split_version": SPLIT_VERSION}
 
 
 def save_seed_noise(path, diffs, meta):
@@ -1323,7 +1330,7 @@ def read_verdict(drive_dir, name):
 
 def _verdict_matches(v, flags, epochs, snapshot):
     return (v is not None and v.get("flags") == flags and v.get("epochs") == epochs
-            and v.get("snapshot") == snapshot)
+            and v.get("snapshot") == snapshot and v.get("split_version") == SPLIT_VERSION)
 
 
 def pending_experiments(experiments, drive_dir, epochs, snapshot=None, limit=1):
@@ -1349,7 +1356,7 @@ def format_saved_verdicts(experiments, drive_dir, epochs, snapshot=None):
         else:
             left += 1
             lines.append(f"{e[0]}: not run yet" if v is None else
-                         f"{e[0]}: saved result from {v.get('date')} is out of date (other settings), runs again")
+                         f"{e[0]}: saved result from {v.get('date')} is out of date (other settings or photo split), runs again")
     lines.append(f"{left} experiment{'s' if left != 1 else ''} left" if left else "all experiments done")
     return lines
 
@@ -1572,6 +1579,10 @@ def main(argv=None):
         saved = getattr(model, "thresholds", {})
         alarms = false_alarms_per_photo(model, negs_test)
         n_scenes = len({scenes[x.group] for x in test if x.source == "own"}) or None
+        print(f"split version {SPLIT_VERSION} (scores from another split version are not comparable)")
+        together = photographer_summary(samples)
+        if together:
+            print(together)
         print(format_report(build_report(results, classes), bootstrap_ci(results, classes),
                             alarms, n_scenes))
         print(format_stress(results if not a.tta else None, predict_samples(model, test, stress=True),
