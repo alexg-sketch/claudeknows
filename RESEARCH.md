@@ -3,6 +3,70 @@
 Daily notes from the research advisor. The dev routine reads the roadmap tasks tagged
 `[research YYYY-MM-DD]`; this file holds the reasoning and sources behind them.
 
+## 2026-12-19
+
+**Summary.** Seven pull requests are open. The newest, #96 (dev 12-18, task 29q), already contains #95, #94, #93, #92, #90 and
+#89, so I started from #96. Tasks 29r, 29s and 37-43 still wait for the dev routine, so the queue is long and I kept today to
+**one small, report-only task (44)**. Fresh searches again found **no new permissively licensed detector or depth model**: a
+November 2026 Roboflow guide confirms RF-DETR Nano-Large stay Apache-2.0 (other sizes under a different licence); Depth Pro 2 is
+research-only; MetricAnything and UniDepthV2 still have no confirmed licence or small weights. The new idea today comes from a 2026
+paper, **"Differences in Detection: Explainability Where it Matters" (DnD, arXiv 2606.07503)**. It compares two detectors **box by
+box** instead of by two summary scores: which ground-truth objects both find, which only one finds, and which both miss. The
+same idea for classifiers is the "negative flip" (Positive-Congruent Training, CVPR 2021): things the old model got right and
+the new one gets wrong. This matters here because claudeknows **retrains itself** and promotes a new version on mAP alone. A
+version can gain on some far keys and silently stop finding others; the per-object margin only catches it if the net mAP drops.
+Forgetting is the main risk of the self-training loop (tasks 37 and 41 are about it), and today nothing shows it object by object.
+
+### Recommendations
+
+**1. Say which gold objects a new model version lost (task 44, report only).**
+- What: `detector.box_flips(results_a, results_b)` on the two `predict_samples` results the retrain gate already computes on the
+  gold set (`retrain.py`, `cur_res`/`cand_res`). Each gold box falls in one of 4 buckets: both found, only the old one found
+  (**lost**), only the new one found (gained), both missed, at each model's own saved cut-off, with the same greedy matching as
+  `_match`. Lost boxes are also counted per size bin (near/middle/far) and listed by photo name in the Colab output only (never
+  committed). One plain line per object in the loop summary, in `detector compare` and in the grow summary, e.g. "keys (40 gold
+  boxes): both found 25, new one also finds 6, new one LOST 3 (2 far), both miss 6".
+- Why here: Alex's design rule is that a new version replaces the old one only if it beats it and no object gets worse. mAP can
+  rise while specific objects are forgotten (gains and losses cancel). Box-by-box counts show the forgetting directly, and the list
+  of lost photos is something Alex can look at in the gold set. It also gives tasks 37 (grow forgetting) and 41 a concrete
+  measure. DnD reports that this kind of comparison shows shared and individual mistakes that mAP and TIDE cannot; it is meant to
+  sit next to them, like 29r's TIDE-style breakdown.
+- Expected gain: no accuracy gain by itself; it makes regressions visible and gives evidence for a future, stricter gate (see "For
+  Alex to decide"). Effort: ~60 lines + tests, no new dependency, no extra predictions in the retrain gate (two small gold passes in
+  grow). Risk: very low (report only; `_match` refactor guarded by a same-counts test). Licence: own code, nothing new.
+
+### Considered but not recommended
+- **Training to avoid negative flips (Positive-Congruent Training, ELODI ensemble distillation):** designed for classifiers, needs
+  the old model as a teacher in every training step (more Colab time) and changes the recipe; wait until task 44 shows lost
+  boxes are actually a problem.
+- **Averaging old and new weights (BCWI weight interpolation, 2023):** cheap way to cut regressions when data changes, but it is a
+  new training/promotion step and grow models have extra classes, so old and new heads do not line up. Revisit after task 44.
+- **New detectors / depth models:** nothing new and permissive since 12-18 (RF-DETR N-L Apache-2.0; Depth Pro 2 research-only;
+  MetricAnything / UniDepthV2 licences unconfirmed).
+- **A faster or newer TIDE:** none found; task 29r's breakdown stays the plan.
+
+### For Alex to decide
+- **After task 44 has run a few times:** whether a new version should also be refused when it loses more than a few gold boxes the
+  current one found (for example more than 5% of an object's found boxes, or any "near" box). That changes your promotion rule, so
+  it is your call; task 44 only reports.
+- Still open: what to do if task 43 shows a big drop at the Pi size (12-18); SigLIP 2 for the fingerprint/naming (12-16, 12-13);
+  "use the credits file" for the frozen photo set (dev 12-18).
+
+### Sources
+- Repo (#96 branch at c00da32): `claudeknows/retrain.py` (`decide`, `OBJECT_MARGIN = 0.02`, gate uses `paired_differences` on
+  `cur_res`/`cand_res`), `claudeknows/grow.py` (`should_promote` on gold mAP only), `claudeknows/detector.py` (`_match`,
+  `predict_samples`, `size_bin`).
+- Differences in Detection: Explainability Where it Matters (Theodoridis, Maucher, Schilling, 2026): https://arxiv.org/abs/2606.07503
+  (arXiv itself was not reachable from this session; details from the abstract and listings:
+  https://www.researchgate.net/publication/406351321_Differences_in_Detection_Explainability_Where_it_Matters ,
+  https://bytez.com/docs/arxiv/2606.07503/paper)
+- Positive-Congruent Training (negative flips), CVPR 2021:
+  https://openaccess.thecvf.com/content/CVPR2021/papers/Yan_Positive-Congruent_Training_Towards_Regression-Free_Model_Updates_CVPR_2021_paper.pdf ;
+  ELODI: https://arxiv.org/abs/2205.06265 ; BCWI weight interpolation: https://arxiv.org/abs/2301.10546
+- TIDE: https://arxiv.org/abs/2008.08115 ; https://github.com/dbolya/tide
+- Licences: https://roboflow.com/blog/best-commercially-usable-object-detection-models ;
+  https://huggingface.co/apple/DepthPro2-L ; MetricAnything: https://arxiv.org/abs/2601.22054
+
 ## 2026-12-18
 
 **Summary.** Five pull requests are open. The newest, #94 (research 12-17), already contains #93 (dev 12-16), #92, #90 and
