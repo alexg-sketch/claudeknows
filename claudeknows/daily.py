@@ -138,8 +138,13 @@ def _same_as_open(vec, open_vecs, same=SAME_QUESTION):
     return float((open_vecs @ v).max()) >= same
 
 
-def process_objects(objects, mem, store, unit, day=None, per_day=QUESTIONS_PER_DAY, sure=SURE, log=print):
-    """Sort one walk's objects into sightings (no question), ignored, and new questions."""
+def process_objects(objects, mem, store, unit, day=None, per_day=QUESTIONS_PER_DAY, sure=SURE, log=print,
+                    qwen=None):
+    """Sort one walk's objects into sightings (no question), ignored, and new questions.
+
+    qwen: optional language.ask-style function (items -> results). It picks the best of the guesser's
+    names for each new question and writes its wording; the guesser's own first guess is kept as
+    picks["plain"] so the two can be compared once answered."""
     store = Path(store)
     day = day or time.strftime("%Y-%m-%d")
     qs = load_questions(store)
@@ -167,18 +172,35 @@ def process_objects(objects, mem, store, unit, day=None, per_day=QUESTIONS_PER_D
     room = max(0, per_day - len(qs))
     qdir = store / "questions"
     qdir.mkdir(parents=True, exist_ok=True)
-    for o, owner in candidates[:room]:  # objects come most-seen first
+    chosen = candidates[:room]
+    helped = [None] * len(chosen)
+    if qwen is not None:
+        from .language import describe
+        ask_idx = [i for i, (o, owner) in enumerate(chosen) if not owner and o["guesses"]]
+        known = mem.names()
+        results = qwen([describe(chosen[i][0], objects, known) for i in ask_idx]) if ask_idx else []
+        for i, r in zip(ask_idx, results):
+            helped[i] = r
+    for (o, owner), help_ in zip(chosen, helped):  # objects come most-seen first
         qid = next_id
         next_id += 1
         question_pictures(store, qid, o["best"]["photo"], o["best"]["box"])
-        guesses = [g[0] for g in o["guesses"]]
+        pairs = [(g[0], g[1]) for g in o["guesses"]]
+        plain = pairs[0][0] if pairs else None
+        extra = {}
+        if help_ is not None:
+            extra["picks"] = {"plain": plain, **help_.get("picks", {})}
+            if help_.get("best"):
+                pairs = [p for p in pairs if p[0] == help_["best"]] + [p for p in pairs if p[0] != help_["best"]]
+                extra.update(question=help_["question"], why=help_["why"])
+        guesses = [p[0] for p in pairs]
         if owner and owner not in guesses:
             guesses = [owner] + guesses[:2]
         qs.append({"id": qid, "day": day, "walk": unit, "seen_in": o["seen_in"],
-                   "guesses": guesses[:3], "percent": [g[1] for g in o["guesses"]][:3],
+                   "guesses": guesses[:3], "percent": [p[1] for p in pairs][:3],
                    "maybe_known": owner, "agree": o.get("agree"), "matches": o.get("matches", []),
                    "sightings": _keep_frames(store, unit, o["sightings"]),
-                   "vec": [round(float(v), 5) for v in o["_vec"]], "skips": 0})
+                   "vec": [round(float(v), 5) for v in o["_vec"]], "skips": 0, **extra})
         stats["asked"] += 1
     stats["dropped"] = max(0, len(candidates) - room)
     _write(store / "counter.json", {"next_id": next_id})
@@ -193,6 +215,8 @@ def process_objects(objects, mem, store, unit, day=None, per_day=QUESTIONS_PER_D
 def question_text(q):
     if q.get("maybe_known"):
         return f"Is this your {q['maybe_known']}?"
+    if q.get("question"):
+        return q["question"]  # written by the Qwen helper
     return f"Is this a {q['guesses'][0]}?" if q["guesses"] else "What is this?"
 
 
@@ -228,8 +252,11 @@ def answer(store, qid, kind, name=None, mem=None):
     save_questions(store, qs)
     log_path = store / "answers.jsonl"
     with open(log_path, "a") as f:
-        f.write(json.dumps({"id": qid, "kind": kind, "name": name, "guesses": q["guesses"],
-                            "time": time.strftime("%Y-%m-%d %H:%M")}, default=plain) + "\n")
+        row = {"id": qid, "kind": kind, "name": name, "guesses": q["guesses"],
+               "time": time.strftime("%Y-%m-%d %H:%M")}
+        if q.get("picks"):
+            row["picks"] = q["picks"]
+        f.write(json.dumps(row, default=plain) + "\n")
     return msg
 
 
@@ -241,6 +268,23 @@ def guess_accuracy(store):
     rows = [json.loads(l) for l in p.read_text().splitlines() if l.strip()]
     named = [r for r in rows if r["kind"] in ("yes", "name") and r["guesses"]]
     return sum(1 for r in named if clean_name(r["guesses"][0]) == r["name"]), len(named)
+
+
+def pick_accuracy(store):
+    """Compare the guesser alone ("plain") with each Qwen model, on the answers where they all had a say:
+    {label: (right, answered)}. Only questions the Qwen helper saw count."""
+    p = Path(store) / "answers.jsonl"
+    if not p.exists():
+        return {}
+    rows = [json.loads(l) for l in p.read_text().splitlines() if l.strip()]
+    out = {}
+    for r in rows:
+        if r["kind"] not in ("yes", "name") or not r.get("picks"):
+            continue
+        for label, pick in r["picks"].items():
+            right, total = out.get(label, (0, 0))
+            out[label] = (right + int(bool(pick) and clean_name(pick) == r["name"]), total + 1)
+    return out
 
 
 # ---------------------------------------------------------------- phone quiz
@@ -280,7 +324,7 @@ def write_phone_quiz(store, lib=None):
             if not (qdir / name).exists():
                 (qdir / name).write_bytes(lib["thumbs"][j])
             web.append(name)
-        out.append({"id": q["id"], "text": question_text(q), "guesses": q["guesses"],
+        out.append({"id": q["id"], "text": question_text(q), "why": q.get("why", ""), "guesses": q["guesses"],
                     "percent": q.get("percent", []), "seen_in": q["seen_in"], "walk": q["walk"],
                     "object": f"{q['id']}_object.jpg", "where": f"{q['id']}_where.jpg", "web": web})
     quiz = {"made": time.strftime("%Y-%m-%d %H:%M"), "answers_prefix": ANSWERS_PREFIX,
