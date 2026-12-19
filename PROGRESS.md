@@ -1,5 +1,86 @@
 # Progress log
 
+## 2026-12-18
+**This includes everything from PRs #89, #90, #92, #93, #94 and #95.** Merging this one is enough; the others will
+close automatically. Today's branch started from #95 (research 12-18), which already contains #94, #93 (yesterday's dev
+work), #92, #90 and #89. `main` already has all the code the roadmap marks as done up to 29p and tasks 30-35; 29o and the
+research notes for tasks 37-43 come in with this PR.
+
+**Done: task 29q, keep each photographer's internet photos on one side of the split**
+- Why: many Open Images photos come from the same Flickr photographer (same event, room or keyring, minutes apart). Until
+  now every internet photo was split on its own, so about a third of the key test photos had a near-twin by the same
+  photographer in training. That made the keys test and validation scores look better than they really are.
+- The downloader now also writes `web/photographers.json` (which photographer took each photo), from the credits data it
+  already reads, so nothing extra is downloaded. It logs per object how many photographers have 2+ photos.
+- The train/test split (and the validation split) now keeps all photos by one photographer in the same object folder
+  together, on one side. Range estimates (the "95% range" in reports) also resample them together.
+- `detector report` prints "split version 2" and, e.g., "internet photos: 14 photographers with 2+ photos kept together
+  (largest: 33 photos)". Every trained model records `split_version` in its training stats.
+- **Scores before and after this change cannot be compared** (the test photos changed). Saved experiment results and
+  the seed-noise file from 29o are therefore treated as out of date and run again on the next "Run all" ("out of date
+  (other settings or photo split)"). This does not change the learning loop's recipe or the gold set.
+- If `photographers.json` is missing (photos downloaded before today, or a frozen 29d photo set made before today), it
+  prints once "no photographer list: internet photos split one by one (as before)" and splits exactly as before.
+- Tests: 7 new (one photographer's 3 key photos are always on the same side for seeds 0-9, in validation splits too;
+  without the file the split is identical to before; a photographer in two folders does not merge the folders; range
+  resampling keeps them together; the downloader writes the file; old experiment results and seed-noise files are re-run;
+  training records the split version). All tests pass (see the PR for the count).
+
+**Next**
+- 29r (what kind of mistakes the model makes), 29s (small unlabelled shoes), then 37-43.
+
+**For Alex to decide**
+- Your frozen training-photo set (if the notebook made one before today) has no photographer list, so the old split
+  stays until the photos are downloaded fresh. I can make it read the photographer from the credits file that is already
+  in that set instead (no download, takes effect immediately, but changes your test photos now). Say "use the credits
+  file" if you want that; otherwise nothing to do.
+- Still open: SigLIP 2 for naming objects (research 12-13).
+
+## 2026-12-16
+**This includes everything from PRs #89, #90 and #92.** Merging this one is enough; the others will close
+automatically. Today's branch started from #92 (research 12-16), which already contains #90 (research 12-15) and #89
+(robot wiring diagrams); I also merged the latest `main` (the phone-quiz update, #91) so nothing clashes. `main` already
+has all the code the roadmap marks as done up to 29p and tasks 30-35; this PR adds the research notes for tasks 37-40, the
+wiring diagrams from #89 and today's 29o.
+
+**Done: task 29o, fair and affordable experiments in the spatial notebook**
+- Why: the optional experiments (6b pasted objects, 6c phone-camera effects, 6d cool-down, 6e practise keys, 6f partly
+  hidden) each cost a 45-60 minute training. With all of them on, one "Run all" needed about 5 hours of free Colab, and a
+  disconnect lost a whole experiment. Also, "helped" was decided from a single pair of trainings, which can be luck.
+- **One experiment per "Run all"** (with Drive): step 5 has a new setting `MAX_EXPERIMENTS_PER_RUN = 1`. The experiments
+  are now listed once (new step 6a). Each "Run all" first prints every saved result, runs at most one experiment that has
+  no result yet, saves its model and result in Drive `claudeknows_models/experiments/`, and ends with e.g. "4 experiments
+  left (...); they run on your next Run all". Each experiment saves its progress after every epoch, so after a disconnect
+  "Run all" continues it. A result is redone automatically if `EPOCHS` or the experiment's settings change. Without Drive,
+  everything runs in one session as before and nothing is saved.
+- **Seed twin (runs first):** trains the normal recipe again with a different random seed (`detector train --seed 1`; the
+  train/validation photos stay exactly the same) and saves how much the two copies differ on each line (validation, your
+  footage, blurred and partly hidden test photos, each object). Later experiments only count as "helped" on a line if
+  they beat that difference; otherwise the line says "no clear difference (within the X-point gap between two seeds of the
+  same recipe)". If that has not been measured yet, compare says "seed noise not measured yet" and judges as before.
+- **Several experiments at once:** with 5 experiments, the ranges are widened from 95% to 99% (the first line says "99%
+  range, 5 experiments"), so trying more ideas does not by itself give more lucky "helped" results.
+- 6b (pasted objects) now also gets a paired comparison and a keep/turn-on line like the others (it used to print a
+  report only).
+- With no new options, `detector compare` prints exactly what it did before (checked line by line against the old code).
+- Tests: 11 new (wider range for more experiments; a gain smaller than the seed gap is "no clear difference"; seed-noise
+  file measured with other settings is ignored with the message; saved results are skipped and at most one runs; `--seed 1`
+  keeps the same validation photos; the notebook runs only the seed twin on the first "Run all" and the next experiment on
+  the second, and everything without Drive) and 2 updated notebook tests. All 306 tests pass (2 skipped).
+
+**Next**
+- 29q (keep each photographer's internet photos on one side of the split), 29r (what kind of mistakes), 29s (small
+  unlabelled shoes), then 37-40 (discover-anything follow-ups).
+
+**For Alex to decide**
+- Nothing new. If you want the experiments, set `RUN_EXPERIMENTS = True` in step 5 of the spatial notebook; each "Run all"
+  then takes about 1.5-2 hours (the normal training plus one experiment), six "Run all"s in total. Switch an option on only
+  where its saved result says "turn it on".
+- Still open: SigLIP 2 for naming objects (research 12-13); moving 29q/29s before 29o is now moot (29o is done).
+
+Authorship check (`git log --format='%h %an <%ae> | %cn <%ce> | %s'` on `main` and this branch): all commits by Claude
+(noreply@anthropic.com) or Alex (alexg-sketch, merged on GitHub). After merging, you can run the notebooks from `main`.
+
 ## 2026-12-14
 **This includes everything from PRs #55, #57-#85 (all 30 open pull requests), including #83 ("discover anything").**
 Merging this one is enough; the others will close automatically. Today's branch started from #85 (research 12-14), which
