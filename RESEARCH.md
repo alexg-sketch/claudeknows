@@ -3,6 +3,80 @@
 Daily notes from the research advisor. The dev routine reads the roadmap tasks tagged
 `[research YYYY-MM-DD]`; this file holds the reasoning and sources behind them.
 
+## 2026-12-20
+
+**Summary.** Eight pull requests are open. The newest, #97 (research 12-19), already contains #96 and the earlier ones; main also
+got #98 (the **Qwen helper** for the morning quiz) after #97 was made, so I started from #97 and merged main into it. Tasks 29r,
+29s and 37-44 still wait for the dev routine, so today is again **one task (45)**. Fresh searches found **no new permissively
+licensed detector or depth model** (RF-DETR, D-FINE, RTMDet stay the Apache-2.0 detectors per Roboflow's November 2026 guide).
+Today I looked at the newest code no research entry has covered: `claudeknows/language.py`. A small language model (Qwen2.5-1.5B,
+Alex's abliterated copy and the original) reads the guesser's top 5 names, with the guesser's percentages, in the guesser's order,
+and picks one. Research on multiple-choice questions shows language models often **pick an option because of where it sits in
+the list**, not what it says, and the standard fix is to **ask again with the options in another order and only trust answers
+that stay the same** ("cyclic permutation" / PriDe, ICLR 2024; a 2026 study of small local models found this one of the few
+fixes that reliably helps). Here that risk is sharper: the first name is also the one with the biggest percentage, so a 1.5B
+model can look helpful while mostly copying the guesser. And the current comparison (`daily.pick_accuracy`) only counts overall
+right/answered, so the many questions where all models agree hide any real difference. Task 45 adds a cheap order check and a
+fair "when it changed the guess, who was right" report.
+
+### Recommendations
+
+**1. Order check for the Qwen pick + a fair comparison report (task 45).**
+- What: (a) run each question twice, list normal and reversed; a model's pick counts only if both runs name the same thing,
+  otherwise the question keeps the guesser's own first guess and the usual wording (exactly what happens today for an unusable
+  reply). Log how often each model flips. (b) `daily.pick_report`: per model, how often its pick differs from the guesser's, and
+  on those questions who was right (model / guesser / neither); store which name the question showed (`shown`) in the answers log.
+  (c) CPU tests with fake models.
+- Why here: Alex is comparing his abliterated model with the original Qwen. Only the questions where a model **changes** the
+  guess can show whether it adds anything; counting them separately is the same idea as the paired, box-by-box comparisons used
+  for the detector (`paired_differences`, task 44). The order check removes the "copied the first name" answers that would
+  otherwise inflate the agreement and make the two Qwen models look alike. Storing `shown` lets a later check see whether answers
+  lean toward the name the question happened to ask about (people tend to say "yes" to the name shown).
+- Expected gain: fewer wrong Qwen picks reaching the quiz (picks that flip with the order are the unreliable ones), and in ~2-3
+  weeks of answers a trustworthy answer to "does Qwen help, and which one". Effort: ~50 lines + tests, no new dependency.
+  Risk: low; cost is 2x a few seconds of generation; if a model flips a lot, more questions simply fall back to today's wording.
+  Licence: own code; Qwen2.5-1.5B-Instruct is Apache-2.0.
+- How: see ROADMAP task 45 for names, defaults (`ORDER_CHECK = True`) and acceptance tests. Do not hide the percentages or change
+  `CANDIDATES`; that would change Alex's design and the report should first show whether it matters.
+
+### Considered but not recommended
+- **Scoring each name by its probability instead of letting Qwen write an answer (log-likelihood / "cloze" scoring):** no
+  unreadable replies and a real confidence per name, but it needs a second code path (and a second call for the question wording);
+  try it only if task 45 shows many unusable or flipping replies.
+- **Forcing valid JSON with constrained decoding (Outlines, XGrammar, lm-format-enforcer):** `parse_reply` already falls back
+  safely; one more dependency for a problem nobody has measured yet. The "could not be used" log line will show whether it matters.
+- **Full permutation averaging (all 5! orders, or PriDe's prior estimate):** two orders catch most position effects for ~2x cost;
+  more orders cost more than the ~20 questions a day can justify.
+- **New detectors / depth models:** nothing new and permissive since 12-19.
+
+### For Alex to decide
+- **A newer Qwen in the comparison:** Qwen3-1.7B and Qwen3-4B-Instruct-2507 are **Apache-2.0** (commercial use fine) and newer than
+  Qwen2.5-1.5B; the 4B one in float16 fits a free T4 for ~20 short questions. Adding one as a third model to the comparison is a
+  model choice, so it is yours. (Careful: some Qwen2.5 sizes, such as 3B, use a different, more restrictive Qwen licence; 1.5B is
+  Apache-2.0.)
+- **The abliterated model:** "abliteration" removes a model's habit of refusing requests. Naming household objects never triggers
+  refusals, so it is not expected to help here, and studies show it can cost a little general ability (one study found the Qwen
+  family loses more than others; a 2026 Qwen2.5 study found changes mostly within noise). Your comparison will settle it; task 45
+  makes that comparison fair. It is a derivative of an Apache-2.0 model, so keep the licence notice if you ever ship it.
+- **Letting the helper see the photo:** Qwen3-VL-2B (Apache-2.0, noted 11-19 as a labeller) could look at the crop instead of only
+  reading names. Bigger step; worth it only after the text-only comparison has a few weeks of answers.
+- Still open from earlier days: stricter promotion rule after task 44 (12-19); task 43 Pi-size drop (12-18); SigLIP 2 (12-16).
+
+### Sources
+- Repo (#97 branch + main at 3dc0acb): `claudeknows/language.py` (`CANDIDATES = 5`, `messages`, `parse_reply`, `ask`),
+  `claudeknows/daily.py` (`process_objects(qwen=...)`, `answer`, `pick_accuracy`), `notebooks/daily_discovery.ipynb`.
+- Large Language Models Are Not Robust Multiple Choice Selectors (PriDe, ICLR 2024): https://arxiv.org/pdf/2309.03882
+- LLMs' sensitivity to the order of options: https://arxiv.org/pdf/2308.11483 ; permutation bias metric (2025):
+  https://arxiv.org/abs/2511.21709v1
+- Bits or permutations? (small local models, option-order averaging, 2026): https://arxiv.org/pdf/2611.14413 (arXiv was not
+  reachable from this session; details from search listings)
+- Few random orders suffice for most models (EMNLP 2026 Findings): https://aclanthology.org/2026.findings-emnlp.1444.pdf
+- Anchoring on numbers in prompts: https://aclanthology.org/2026.acl-short.16/ ; https://arxiv.org/pdf/2511.05766
+- Candidate log-likelihood scoring vs generation: https://arxiv.org/pdf/2608.03854 ; https://arxiv.org/pdf/2607.03801
+- Abliteration costs: https://arxiv.org/html/2512.13655v1 ; https://arxiv.org/pdf/2612.06691 ; https://arxiv.org/pdf/2503.17365
+- Qwen3 licence (Apache-2.0): https://qwenlm.github.io/blog/qwen3/ ; https://huggingface.co/Qwen/Qwen3-4B-Instruct-2507
+- Detector licences: https://roboflow.com/blog/best-commercially-usable-object-detection-models
+
 ## 2026-12-19
 
 **Summary.** Seven pull requests are open. The newest, #96 (dev 12-18, task 29q), already contains #95, #94, #93, #92, #90 and
