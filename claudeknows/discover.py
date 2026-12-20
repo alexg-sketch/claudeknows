@@ -312,12 +312,13 @@ def photo_list(folder, max_photos=MAX_PHOTOS):
 
 
 def discover(photos, find, embed_images, embed_texts, names, scale=100.0, same=SAME_OBJECT,
-             library=None, log=print, **filter_kw):
+             library=None, log=print, guess_k=3, **filter_kw):
     """Find, group and name the objects in `photos` (paths). Returns a list of
     object dicts, most-seen first; background-looking ones last.
 
     With a `library` (library.load_library, phase 2) each object's name guesses
-    are merged half and half with the names of its closest internet photos."""
+    are merged half and half with the names of its closest internet photos.
+    `guess_k` names are kept per object (5 when the Qwen helper chooses among them)."""
     sightings, crops = [], []
     for n, p in enumerate(photos):
         with Image.open(p) as im:
@@ -337,7 +338,7 @@ def discover(photos, find, embed_images, embed_texts, names, scale=100.0, same=S
     means = np.stack([vecs[g].mean(axis=0) for g in groups])
     means /= np.linalg.norm(means, axis=1, keepdims=True)
     name_vecs = embed_texts([PROMPT.format(n) for n in names])
-    guesses = guess_names(means, name_vecs, names, k=3, scale=scale)
+    guesses = guess_names(means, name_vecs, names, k=guess_k, scale=scale)
     photo = None
     if library is not None:
         from .library import combine, photo_match
@@ -347,7 +348,7 @@ def discover(photos, find, embed_images, embed_texts, names, scale=100.0, same=S
         best = max(g, key=lambda i: sightings[i]["score"])
         extra = {}
         if photo is not None:
-            merged, agree = combine(guess, photo[n][0])
+            merged, agree = combine(guess, photo[n][0], top=guess_k)
             extra = {"name_guesses": guess, "photo_guesses": photo[n][0], "matches": photo[n][1],
                      "agree": agree}
             guess = merged

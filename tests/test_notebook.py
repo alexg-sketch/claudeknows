@@ -187,6 +187,10 @@ def test_daily_discovery_notebook_uses_real_functions():
         for n in names:
             assert hasattr(mod, n) and f"{mod.__name__.split('.')[-1]}.{n}(" in code
     assert "object_memory" in code and "robot_footage" in code
+    from claudeknows import language
+    for n in ("qwen_chat", "ask", "hf_token", "short_label"):
+        assert hasattr(language, n) and f"language.{n}(" in code
+    assert "qwen=qwen" in code and "daily.pick_accuracy(" in code
 
 
 def test_grow_notebook_uses_real_functions_and_never_overwrites_detector():
