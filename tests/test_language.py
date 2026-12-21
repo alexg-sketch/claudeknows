@@ -49,12 +49,35 @@ def test_ask_compares_models_and_survives_failures():
         raise RuntimeError("out of memory")
 
     items = [{"candidates": CANDS, "seen_in": 1, "where": "", "nearby": [], "known": []}] * 3
-    out = language.ask({"mine": good, "orig": broken}, items, log=lambda *_: None)
+    out = language.ask({"mine": good, "orig": broken}, items, log=lambda *_: None, choose=True)
     assert [o["best"] for o in out] == ["water bottle"] * 3
     assert out[0]["picks"] == {"mine": "water bottle"}
     # main model gives nothing usable, the other one still records its pick
-    out = language.ask({"mine": broken, "orig": good}, items, main="mine", log=lambda *_: None)
+    out = language.ask({"mine": broken, "orig": good}, items, main="mine", log=lambda *_: None, choose=True)
     assert out[0] == {"picks": {"orig": "water bottle"}}
+
+
+def test_wording_only_keeps_guessers_name_and_records_qwen_pick():
+    calls = []
+
+    def model(convs):
+        calls.append(convs)
+        if "Possible names" in convs[0][1]["content"]:  # the pick prompt
+            return ['{"best": "water bottle", "why": "x", "question": "Is this a water bottle?"}'] * len(convs)
+        return ['{"question": "Is this the thermos on your desk?"}'] * len(convs)  # the wording prompt
+
+    items = [{"candidates": CANDS, "seen_in": 1, "where": "", "nearby": ["desk"], "known": []}] * 2
+    out = language.ask({"mine": model}, items, log=lambda *_: None)
+    assert [o["best"] for o in out] == ["thermos", "thermos"]
+    assert out[0]["question"] == "Is this the thermos on your desk?" and out[0]["why"] == ""
+    assert out[0]["picks"] == {"mine": "water bottle"} and len(calls) == 2
+    # a wording reply about the wrong thing falls back to the usual wording
+    assert language.parse_wording('{"question": "Is this a vase?"}', "thermos") == "Is this a thermos?"
+    # when Qwen already picked the guesser's name, its question is used with no second call
+    calls.clear()
+    agree = lambda convs: ['{"best": "thermos", "why": "y", "question": "Your thermos?"}'] * len(convs)
+    out = language.ask({"mine": agree}, items, log=lambda *_: None)
+    assert out[0]["best"] == "thermos" and out[0]["question"] == "Your thermos?" and out[0]["why"] == "y"
 
 
 def _objects(tmp_path):
@@ -95,3 +118,38 @@ def test_daily_without_usable_qwen_reply_keeps_plain_guess(tmp_path):
     q, = daily.load_questions(store)
     assert q["guesses"][0] == "thermos" and daily.question_text(q) == "Is this a thermos?"
     assert "picks" not in q
+
+
+def test_quiz_marks_qwen_pick_and_memory_questions(tmp_path):
+    store = tmp_path / "store"
+    mem = ObjectMemory(store)
+    daily.process_objects(_objects(tmp_path), mem, store, "w", log=lambda *_: None,
+                          qwen=lambda items: [{"best": "vase", "why": "on a shelf", "question": "Is this a vase?",
+                                               "picks": {"mine": "vase"}} for _ in items])
+    q, = daily.load_questions(store)
+    assert q["picked_by"] == "qwen" and daily.picked_by(q) == "qwen"
+    assert q["guesses"] == ["vase", "thermos", "water bottle"] and daily.shown_percent(q) == [10.0, 40.0, 30.0]
+    shown, = json.loads(daily.write_phone_quiz(store).read_text())["questions"]
+    assert shown["picked_by"] == "qwen" and shown["why"] == "on a shelf"
+
+
+def test_is_this_your_question_percents_line_up_with_names(tmp_path):
+    store = tmp_path / "store"
+    mem = ObjectMemory(store)
+    mem.add("lamp", unit([1, 0, 0]), day="2026-12-01")
+    objs = _objects(tmp_path)
+    objs[0]["_vec"] = unit([1, 0.5, 0])  # close to the lamp, not sure enough to count without asking
+    daily.process_objects(objs, mem, store, "w", log=lambda *_: None)
+    q, = daily.load_questions(store)
+    assert q["guesses"] == ["lamp", "thermos", "water bottle"]
+    assert daily.shown_percent(q) == [5.0, 40.0, 30.0] and daily.picked_by(q) == "memory"  # lamp was 4th at 5%
+    # a question saved before the fix: its percents were not lined up, so none are shown
+    old = {k: v for k, v in q.items() if k != "pct_aligned"}
+    assert daily.shown_percent(old) == []
+
+
+def test_plain_question_is_the_guessers(tmp_path):
+    store = tmp_path / "store"
+    daily.process_objects(_objects(tmp_path), ObjectMemory(store), store, "w", log=lambda *_: None)
+    q, = daily.load_questions(store)
+    assert daily.picked_by(q) == "guesser" and daily.shown_percent(q) == [40.0, 30.0, 10.0]

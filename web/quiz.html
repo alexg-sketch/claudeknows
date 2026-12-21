@@ -39,6 +39,8 @@ button:disabled{opacity:.5}
 .guesses button small{color:var(--soft);font-weight:400}
 .guesses button.first{background:var(--acc);border-color:var(--acc);color:#fff}
 .guesses button.first small{color:#ffe1de}
+.why{color:var(--soft);font-size:14px;margin:-6px 0 12px}
+.pick{display:inline-block;font-size:12px;font-weight:600;padding:2px 8px;border-radius:999px;background:var(--soft);color:#fff;margin:0 0 8px}
 .type{display:flex;gap:8px;margin:10px 0}
 .type input{flex:1;min-height:52px;border-radius:12px;border:1.5px solid var(--line);background:var(--bg);color:var(--ink);padding:0 14px;font-size:17px}
 .other{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
@@ -63,8 +65,10 @@ button:disabled{opacity:.5}
       <button id="vWhere" type="button">Whole photo</button>
     </div>
     <div class="web" id="web"></div>
+    <span class="pick" id="pick" hidden></span>
     <h2 id="q"></h2>
     <p class="meta" id="meta"></p>
+    <p class="why" id="why" hidden></p>
     <div class="guesses" id="guesses"></div>
     <form class="type" id="typeForm">
       <input id="typed" placeholder="Or type the right name" autocomplete="off" autocapitalize="none">
@@ -184,6 +188,11 @@ async function show() {
   $("card").hidden = false; $("toast").textContent = ""; $("typed").value = "";
   $("q").textContent = q.text || "What is this?";
   $("meta").textContent = `Seen in ${q.seen_in} photo${q.seen_in === 1 ? "" : "s"} · ${q.walk || ""}`;
+  const by = q.picked_by || "guesser";
+  $("pick").hidden = by === "guesser";
+  $("pick").textContent = by === "qwen" ? "Qwen's pick (not the top %)" : by === "memory" ? "Looks like something you named" : "";
+  $("why").hidden = !(by === "qwen" && q.why);
+  $("why").textContent = q.why ? `Qwen: ${q.why}` : "";
   const g = $("guesses"); g.textContent = "";
   (q.guesses || []).forEach((name, k) => {
     const b = document.createElement("button"); b.type = "button"; if (k === 0) b.className = "first";
