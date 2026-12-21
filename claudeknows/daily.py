@@ -194,10 +194,14 @@ def process_objects(objects, mem, store, unit, day=None, per_day=QUESTIONS_PER_D
                 pairs = [p for p in pairs if p[0] == help_["best"]] + [p for p in pairs if p[0] != help_["best"]]
                 extra.update(question=help_["question"], why=help_["why"])
         guesses = [p[0] for p in pairs]
-        if owner and owner not in guesses:
-            guesses = [owner] + guesses[:2]
+        if owner:  # "Is this your <owner>?": the owner's name is the first button, even if the guesser ranked it lower
+            guesses = [owner] + [g for g in guesses if g != owner]
+        guesses = guesses[:3]
+        pct = dict(pairs)  # each name keeps its own percent (None: not one of the guesser's names)
+        if extra.get("question") and guesses and guesses[0] != plain:
+            extra["picked_by"] = "qwen"  # Qwen moved a lower-percent name to the top
         qs.append({"id": qid, "day": day, "walk": unit, "seen_in": o["seen_in"],
-                   "guesses": guesses[:3], "percent": [p[1] for p in pairs][:3],
+                   "guesses": guesses, "percent": [pct.get(g) for g in guesses], "pct_aligned": True,
                    "maybe_known": owner, "agree": o.get("agree"), "matches": o.get("matches", []),
                    "sightings": _keep_frames(store, unit, o["sightings"]),
                    "vec": [round(float(v), 5) for v in o["_vec"]], "skips": 0, **extra})
@@ -308,6 +312,27 @@ def _refresh_pictures(store, q):
         pass
 
 
+def shown_percent(q):
+    """Percents lined up with the names shown. "Is this your ...?" questions made before this was fixed put
+    the owner's name first but kept the guesser's percents in order, so their numbers can't be trusted:
+    those show none."""
+    if q.get("maybe_known") and not q.get("pct_aligned"):
+        return []
+    return q.get("percent", [])
+
+
+def picked_by(q):
+    """"qwen" when Qwen put a lower-percent name first, "memory" for "Is this your ...?", else "guesser"."""
+    if q.get("maybe_known"):
+        return "memory"
+    if q.get("picked_by"):
+        return q["picked_by"]
+    picks = q.get("picks") or {}
+    if q.get("question") and picks.get("plain") and q["guesses"] and q["guesses"][0] != picks["plain"]:
+        return "qwen"  # questions made before "picked_by" was stored
+    return "guesser"
+
+
 def write_phone_quiz(store, lib=None):
     """Save the open questions as one small file the phone quiz page reads (no pictures inside:
     the page loads each question's pictures from the `questions/` folder as it shows it).
@@ -325,7 +350,7 @@ def write_phone_quiz(store, lib=None):
                 (qdir / name).write_bytes(lib["thumbs"][j])
             web.append(name)
         out.append({"id": q["id"], "text": question_text(q), "why": q.get("why", ""), "guesses": q["guesses"],
-                    "percent": q.get("percent", []), "seen_in": q["seen_in"], "walk": q["walk"],
+                    "percent": shown_percent(q), "picked_by": picked_by(q), "seen_in": q["seen_in"], "walk": q["walk"],
                     "object": f"{q['id']}_object.jpg", "where": f"{q['id']}_where.jpg", "web": web})
     quiz = {"made": time.strftime("%Y-%m-%d %H:%M"), "answers_prefix": ANSWERS_PREFIX,
             "questions": out}

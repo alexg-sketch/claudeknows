@@ -95,3 +95,38 @@ def test_daily_without_usable_qwen_reply_keeps_plain_guess(tmp_path):
     q, = daily.load_questions(store)
     assert q["guesses"][0] == "thermos" and daily.question_text(q) == "Is this a thermos?"
     assert "picks" not in q
+
+
+def test_quiz_marks_qwen_pick_and_memory_questions(tmp_path):
+    store = tmp_path / "store"
+    mem = ObjectMemory(store)
+    daily.process_objects(_objects(tmp_path), mem, store, "w", log=lambda *_: None,
+                          qwen=lambda items: [{"best": "vase", "why": "on a shelf", "question": "Is this a vase?",
+                                               "picks": {"mine": "vase"}} for _ in items])
+    q, = daily.load_questions(store)
+    assert q["picked_by"] == "qwen" and daily.picked_by(q) == "qwen"
+    assert q["guesses"] == ["vase", "thermos", "water bottle"] and daily.shown_percent(q) == [10.0, 40.0, 30.0]
+    shown, = json.loads(daily.write_phone_quiz(store).read_text())["questions"]
+    assert shown["picked_by"] == "qwen" and shown["why"] == "on a shelf"
+
+
+def test_is_this_your_question_percents_line_up_with_names(tmp_path):
+    store = tmp_path / "store"
+    mem = ObjectMemory(store)
+    mem.add("lamp", unit([1, 0, 0]), day="2026-12-01")
+    objs = _objects(tmp_path)
+    objs[0]["_vec"] = unit([1, 0.5, 0])  # close to the lamp, not sure enough to count without asking
+    daily.process_objects(objs, mem, store, "w", log=lambda *_: None)
+    q, = daily.load_questions(store)
+    assert q["guesses"] == ["lamp", "thermos", "water bottle"]
+    assert daily.shown_percent(q) == [5.0, 40.0, 30.0] and daily.picked_by(q) == "memory"  # lamp was 4th at 5%
+    # a question saved before the fix: its percents were not lined up, so none are shown
+    old = {k: v for k, v in q.items() if k != "pct_aligned"}
+    assert daily.shown_percent(old) == []
+
+
+def test_plain_question_is_the_guessers(tmp_path):
+    store = tmp_path / "store"
+    daily.process_objects(_objects(tmp_path), ObjectMemory(store), store, "w", log=lambda *_: None)
+    q, = daily.load_questions(store)
+    assert daily.picked_by(q) == "guesser" and daily.shown_percent(q) == [40.0, 30.0, 10.0]
