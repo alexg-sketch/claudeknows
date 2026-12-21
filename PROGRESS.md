@@ -1,5 +1,43 @@
 # Progress log
 
+## 2026-12-21
+**This includes everything from PRs #89, #90, #92, #93, #94, #95, #96, #97 and #99.** Merging this one is enough; the
+others will close automatically. Today's branch started from #99 (research 12-20), which already contains all the other
+open pull requests and the latest `main` (with the Qwen helper, #98). `main` has all the code the roadmap marks as done
+up to 29p and tasks 30-35; 29o, 29q, the research notes for tasks 37-45 and today's 29r come in with this PR.
+
+**Done: task 29r, say what kind of mistakes the model makes (report only)**
+- Why: the mAP score cannot tell "the model misses far keys" apart from "it draws sloppy boxes" or "it sees shoes in the
+  carpet". Which of those is the real problem decides which experiment is worth a Colab session.
+- New in `detector.py`: `error_breakdown` sorts every ground-truth box into **found / loose box / called another
+  object / missed** (missed also counted by size), and every extra detection into **loose box / called another object /
+  duplicate / on the background / other**, at each object's own saved cut-off. It reuses predictions already made, so
+  it costs no extra time on the test or gold set.
+- `detector report` now prints, for the test set and the gold set, one line per object, e.g.
+  "keys (40 boxes): found 22, loose box 6, called another object 1, missed 11 (8 small/far) | extra: 3 on background",
+  followed by "biggest problem: ..." with a hint of what would help (e.g. missed and mostly small -> 29m practise keys /
+  `--zoom-crop-p`; on the background -> more background-only photos; the objects get confused -> tell Alex). Under 20
+  boxes it says "(too few boxes to say)".
+- `detector compare` (the experiments) shows both models' mistake counts side by side per object. Each model's
+  predictions are now made once and reused across the rows, so compare is not slower.
+- The learning loop's summary gets one line per object for the gold set from the model that is current after the run.
+- Nothing about training, cut-offs or promotion changes.
+- Tests: 8 new (each mistake type lands in the right bucket; a perfect set has no mistakes; a detection below the
+  cut-off is ignored; every gt box is counted exactly once; the text names the biggest problem and says "too few boxes")
+  plus checks that compare and the loop summary print it. All tests pass (see the PR for the count).
+
+**Next**
+- 29s (stop treating small unlabelled shoes in internet photos as background), then 37-45.
+
+**For Alex to decide**
+- Nothing new. Next time you run the spatial notebook, the report shows the mistake breakdown; if keys' biggest problem
+  is "missed (mostly small/far)", the 29m "practise keys" experiment is the one to try first.
+- Still open from earlier: "use the credits file" for the photographer split (12-18), SigLIP 2 for naming objects
+  (research 12-13).
+
+Authorship check (`git log --format='%h %an <%ae> | %cn <%ce> | %s'` on `main` and this branch): all commits by Claude
+(noreply@anthropic.com) or Alex (alexg-sketch, merged on GitHub). After merging, you can run the notebooks from `main`.
+
 ## 2026-12-18
 **This includes everything from PRs #89, #90, #92, #93, #94 and #95.** Merging this one is enough; the others will
 close automatically. Today's branch started from #95 (research 12-18), which already contains #94, #93 (yesterday's dev

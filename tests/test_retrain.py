@@ -204,5 +204,7 @@ def test_retrain_end_to_end_tiny(tmp_path):
     assert any("not enough evidence" in line for line in second["summary"])
     assert "1 self-labelled" in second["summary"][0]
     assert any(line.startswith("trained on: cpu") for line in second["summary"])  # task 29p
+    assert "what kind of mistakes on the gold set (current model):" in second["summary"]  # task 29r
+    assert any(line.startswith("  keys (") and "found" in line for line in second["summary"])
     assert retrain.load_versions(models)["current"] == first["name"]
     assert [r["candidate"] for r in retrain.load_gold_log(models)] == [second["name"]]

@@ -878,21 +878,26 @@ def predict_samples(model, samples, min_score=0.05, tta=None, stress=False, hidd
     return out
 
 
-def _match(preds, gt, label, cut, iou_thresh=0.5):
-    """(true positives, false positives) for one object in one photo at score cut-off `cut`."""
-    g = [b for l, b in gt if l == label]
-    used, tp, fp = set(), 0, 0
+def _greedy(preds, g, label, cut, iou_thresh=0.5):
+    """Greedy-by-score matching of one object's detections (score >= cut) to its gt boxes `g`.
+    Returns (matched gt indices, unmatched detection boxes)."""
+    used, extra = set(), []
     for _, s, b in sorted((p for p in preds if p[0] == label and p[1] >= cut), key=lambda p: -p[1]):
         best, best_iou = None, iou_thresh
         for j, gb in enumerate(g):
             if j not in used and iou(b, gb) >= best_iou:
                 best, best_iou = j, iou(b, gb)
         if best is None:
-            fp += 1
+            extra.append(b)
         else:
             used.add(best)
-            tp += 1
-    return tp, fp
+    return used, extra
+
+
+def _match(preds, gt, label, cut, iou_thresh=0.5):
+    """(true positives, false positives) for one object in one photo at score cut-off `cut`."""
+    used, extra = _greedy(preds, [b for l, b in gt if l == label], label, cut, iou_thresh)
+    return len(used), len(extra)
 
 
 def cutoff_table(images, classes=OBJECT_NAMES, cuts=None):
@@ -924,6 +929,138 @@ def cutoff_table(images, classes=OBJECT_NAMES, cuts=None):
         p, r = pr(cut)
         out[label] = {"cutoff": cut, "precision": p, "recall": r, "n": n}
     return out
+
+
+# ------------------------------------------- task 29r: what kind of mistakes (TIDE-style)
+
+ERROR_MIN_BOXES = 20  # fewer gt boxes than this for an object: "(too few boxes to say)"
+EXTRA_TYPES = ("loose box", "called another object", "duplicate", "on the background", "other")
+ERROR_HINTS = {
+    "missed (mostly small/far)": "29m practise keys / --zoom-crop-p",
+    "missed": "more photos of this object from new places and angles",
+    "loose box": "box quality: look at the contact sheet (OWLv2 labels)",
+    "on the background": "more background-only photos (--neg-frac)",
+    "called another object": "the objects get confused: tell Alex",
+    "duplicate": "two boxes on one object: tell Alex",
+    "other": "mixed mistakes: look at the photos",
+}
+
+
+def _empty_errors():
+    return {"boxes": 0, "found": 0, "loose box": 0, "called another object": 0, "missed": 0,
+            "missed by size": {name: 0 for name, _, _ in SIZE_BINS},
+            "extra": {t: 0 for t in EXTRA_TYPES}}
+
+
+def error_breakdown(images, classes=OBJECT_NAMES, cuts=None, fg=0.5, bg=0.1):
+    """Sort every mistake into one plain type, per object (task 29r, TIDE-style; report only).
+
+    images: [(sample, gt, preds)] from `predict_samples` (reused, no new predictions). Each
+    object is judged at its cut-off (`cuts` = the model's saved thresholds, else 0.5).
+    Ground-truth boxes are matched greedily by score as in `_match` (same name, IoU >= fg =
+    found). An unmatched gt box is a "loose box" if a same-name detection overlaps it with IoU in
+    [bg, fg), else "called another object" if another object's detection has IoU >= fg, else
+    "missed" (also counted per size bin). An unmatched detection is, in this order: "loose box"
+    (same-name gt with IoU in [bg, fg), each gt counted once), "called another object" (IoU >= fg
+    with another object's gt), "duplicate" (IoU >= fg with an already-found same-name gt), "on the
+    background" (IoU < bg with every gt box), else "other".
+    Returns {object: {"boxes", "found", "loose box", "called another object", "missed",
+    "missed by size": {bin: n}, "extra": {type: n}}}; found + loose + another + missed = boxes."""
+    cuts = cuts or {}
+    out = {c: _empty_errors() for c in classes}
+    for _, gt, preds in images:
+        dets = {c: [p for p in preds if p[0] == c and p[1] >= cuts.get(c, DEFAULT_CUTOFF)]
+                for c in classes}
+        for c in classes:
+            t, g = out[c], [b for l, b in gt if l == c]
+            others_gt = [b for l, b in gt if l != c]
+            others_det = [b for o in classes if o != c for _, _, b in dets[o]]
+            found, extra = _greedy(dets[c], g, c, -math.inf, fg)
+            t["boxes"] += len(g)
+            t["found"] += len(found)
+            for j, gb in enumerate(g):
+                if j in found:
+                    continue
+                if any(bg <= iou(b, gb) < fg for _, _, b in dets[c]):
+                    t["loose box"] += 1
+                elif any(iou(b, gb) >= fg for b in others_det):
+                    t["called another object"] += 1
+                else:
+                    t["missed"] += 1
+                    t["missed by size"][size_bin(gb)] += 1
+            loose_used = set()
+            for b in extra:
+                loose = [j for j, gb in enumerate(g)
+                         if j not in found and j not in loose_used and bg <= iou(b, gb) < fg]
+                if loose:
+                    loose_used.add(loose[0])
+                    kind = "loose box"
+                elif any(iou(b, gb) >= fg for gb in others_gt):
+                    kind = "called another object"
+                elif any(iou(b, g[j]) >= fg for j in found):
+                    kind = "duplicate"
+                elif all(iou(b, gb) < bg for _, gb in gt):
+                    kind = "on the background"
+                else:
+                    kind = "other"
+                t["extra"][kind] += 1
+    return out
+
+
+def biggest_problem(t):
+    """(type, hint) of the most common mistake for one object's `error_breakdown` row, or None
+    when there are too few boxes or no mistakes. Loose boxes and wrong names are counted once per
+    event (the larger of the missed-box side and the extra-box side)."""
+    if t["boxes"] < ERROR_MIN_BOXES:
+        return None
+    ex = t["extra"]
+    counts = [("missed", t["missed"]),
+              ("loose box", max(t["loose box"], ex["loose box"])),
+              ("on the background", ex["on the background"]),
+              ("called another object", max(t["called another object"], ex["called another object"])),
+              ("duplicate", ex["duplicate"]), ("other", ex["other"])]
+    kind, n = max(counts, key=lambda kn: kn[1])  # first in this order wins a tie
+    if n == 0:
+        return None
+    if kind == "missed" and 2 * t["missed by size"][SIZE_BINS[0][0]] >= t["missed"]:
+        kind = "missed (mostly small/far)"
+    return kind, ERROR_HINTS[kind]
+
+
+def _error_counts(t):
+    small = t["missed by size"][SIZE_BINS[0][0]]
+    text = (f"found {t['found']}, loose box {t['loose box']}, called another object "
+            f"{t['called another object']}, missed {t['missed']}"
+            + (f" ({small} small/far)" if small else ""))
+    extras = [f"{n} {k if k != 'on the background' else 'on background'}"
+              for k, n in t["extra"].items() if n]
+    return text + " | extra: " + (", ".join(extras) if extras else "none")
+
+
+def format_errors(table, title=None, hints=True):
+    """Plain lines for `error_breakdown`: one per object, then (with `hints`) its biggest problem."""
+    lines = [title] if title else []
+    for label, t in table.items():
+        lines.append(f"  {label} ({t['boxes']} boxes): {_error_counts(t)}")
+        if hints:
+            if t["boxes"] < ERROR_MIN_BOXES:
+                lines.append("    biggest problem: (too few boxes to say)")
+            else:
+                bp = biggest_problem(t)
+                lines.append("    biggest problem: " + ("none" if bp is None else f"{bp[0]} -> {bp[1]}"))
+    return "\n".join(lines)
+
+
+def format_errors_side(table_a, table_b, a="A", b="B", title=None):
+    """`compare`: the two models' mistake counts per object, one line each (same photos)."""
+    lines = [title] if title else []
+    for label in table_a:
+        lines.append(f"  {label} ({table_a[label]['boxes']} boxes):")
+        for name, t in ((a, table_a), (b, table_b)):
+            bp = biggest_problem(t[label]) if t[label]["boxes"] >= ERROR_MIN_BOXES else ("too few boxes to say",)
+            lines.append(f"    {name}: {_error_counts(t[label])}"
+                         + (f"  [biggest: {bp[0]}]" if bp else ""))
+    return lines
 
 
 def best_thresholds(model, val_samples, classes=OBJECT_NAMES):
@@ -1387,10 +1524,18 @@ def compare_checkpoints(a_path, b_path, val, test, classes=OBJECT_NAMES, change=
         record[name] = r[0]
         return r[0], r[1], verdict(r[1][0], r[1][1], r[0], noise.get(name))
 
+    cache = {}
+
+    def pred(which, samples, **kw):  # each (model, photos, view) is predicted once
+        key = (which, id(samples), tuple(sorted(kw.items())))
+        if key not in cache:
+            cache[key] = predict_samples(a if which == "a" else b, samples, **kw)
+        return cache[key]
+
     def ab(samples, **kw):
         if not samples:
             return None
-        ra, rb = predict_samples(a, samples, **kw), predict_samples(b, samples, **kw)
+        ra, rb = pred("a", samples, **kw), pred("b", samples, **kw)
         try:
             return compare_runs(ra, rb, classes, n_tests=n_tests)
         except (TypeError, ValueError):  # no boxes to score
@@ -1425,7 +1570,7 @@ def compare_checkpoints(a_path, b_path, val, test, classes=OBJECT_NAMES, change=
                          f"{verdict(d[1], d[2], d[0], noise.get(key))})"))
 
     def table(**kw):
-        return (paired_differences(predict_samples(a, test, **kw), predict_samples(b, test, **kw),
+        return (paired_differences(pred("a", test, **kw), pred("b", test, **kw),
                                    classes, n_tests=n_tests) if test else {})
     if change == "balance":  # task 29m: judged per object on all test photos
         per = table()
@@ -1436,6 +1581,11 @@ def compare_checkpoints(a_path, b_path, val, test, classes=OBJECT_NAMES, change=
         per_object("per object (all test photos)", per)
         per_object("per object (partly hidden)", per_h)
         args += [per, per_h]
+    if test:  # task 29r: what kind of mistakes each model makes (report only)
+        lines += format_errors_side(
+            error_breakdown(pred("a", test), classes, getattr(a, "thresholds", {})),
+            error_breakdown(pred("b", test), classes, getattr(b, "thresholds", {})),
+            title="  what kind of mistakes (all test photos, each model at its own cut-offs):")
     turn_on, advice = CHANGES[change](*args)
     if decision_out is not None:
         decision_out.append(turn_on)
@@ -1592,6 +1742,8 @@ def main(argv=None):
         if saved:
             print(format_cutoffs(cutoff_table(results, classes, cuts=saved)) +
                   "\n(precision/recall on the test set at those cut-offs)")
+        print(format_errors(error_breakdown(results, classes, cuts=saved),
+                            "\nwhat kind of mistakes (test set, at each object's cut-off):"))
         if a.tta:
             plain = predict_samples(model, test)
             print(f"\nwithout --tta {a.tta}:")
@@ -1602,6 +1754,8 @@ def main(argv=None):
             gres = predict_samples(model, gold_samples(gold, gold_dir), tta=a.tta)
             print(f"\nGOLD SET (frozen {gold['created']}, {len(gres)} images, never trained on):")
             print(format_report(build_report(gres, classes), bootstrap_ci(gres, classes)))
+            print(format_errors(error_breakdown(gres, classes, cuts=saved),
+                                "what kind of mistakes (gold set):"))
         print(f"\n(distance photos, used in task 21: {len(load_distance_photos(a.root))})")
 
 

@@ -188,3 +188,5 @@ def test_compare_checkpoints_prints_rows(tmp_path):
     lines = detector.compare_checkpoints(str(tmp_path / "a.pt"), str(tmp_path / "b.pt"),
                                          samples[:2], samples[2:])
     assert any("validation" in x for x in lines) and "--degrade-p" in lines[-1]
+    assert any("what kind of mistakes" in x for x in lines)  # task 29r, side by side
+    assert any(x.startswith("    A: found") for x in lines) and any(x.startswith("    B: found") for x in lines)

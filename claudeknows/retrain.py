@@ -417,7 +417,7 @@ def retrain(base, extra, gold_samps, models_dir, *, gold_manifest=None, init="co
     frames (`selflabel.self_samples`), `gold_samps` = `gold.gold_samples(manifest)`.
     Returns {"name", "promoted", "decision", "summary" (list of plain-language lines)}.
     """
-    from .detector import load_detector, predict_samples
+    from .detector import error_breakdown, format_errors, load_detector, predict_samples
     d = Path(models_dir)
     d.mkdir(parents=True, exist_ok=True)
     train_kwargs = dict(train_kwargs or {})
@@ -469,6 +469,10 @@ def retrain(base, extra, gold_samps, models_dir, *, gold_manifest=None, init="co
         r = decision["diffs"].get(c)
         if r is not None:
             summary.append(f"  {c}: {_pts(r[0])} points (range {_pts(r[1])} to {_pts(r[2])})")
+    kept, kept_res = (model, cand_res) if decision["promote"] else (cur_model, cur_res)
+    summary.append(f"what kind of mistakes on the gold set ({'new' if decision['promote'] else 'current'} model):")
+    summary += format_errors(error_breakdown(kept_res, classes, getattr(kept, "thresholds", {})),
+                             hints=False).split("\n")
     summary += gold_use_lines(d, created)
     return result
 
