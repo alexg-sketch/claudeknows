@@ -3,6 +3,431 @@
 Daily notes from the research advisor. The dev routine reads the roadmap tasks tagged
 `[research YYYY-MM-DD]`; this file holds the reasoning and sources behind them.
 
+## 2026-12-20
+
+**Summary.** Eight pull requests are open. The newest, #97 (research 12-19), already contains #96 and the earlier ones; main also
+got #98 (the **Qwen helper** for the morning quiz) after #97 was made, so I started from #97 and merged main into it. Tasks 29r,
+29s and 37-44 still wait for the dev routine, so today is again **one task (45)**. Fresh searches found **no new permissively
+licensed detector or depth model** (RF-DETR, D-FINE, RTMDet stay the Apache-2.0 detectors per Roboflow's November 2026 guide).
+Today I looked at the newest code no research entry has covered: `claudeknows/language.py`. A small language model (Qwen2.5-1.5B,
+Alex's abliterated copy and the original) reads the guesser's top 5 names, with the guesser's percentages, in the guesser's order,
+and picks one. Research on multiple-choice questions shows language models often **pick an option because of where it sits in
+the list**, not what it says, and the standard fix is to **ask again with the options in another order and only trust answers
+that stay the same** ("cyclic permutation" / PriDe, ICLR 2024; a 2026 study of small local models found this one of the few
+fixes that reliably helps). Here that risk is sharper: the first name is also the one with the biggest percentage, so a 1.5B
+model can look helpful while mostly copying the guesser. And the current comparison (`daily.pick_accuracy`) only counts overall
+right/answered, so the many questions where all models agree hide any real difference. Task 45 adds a cheap order check and a
+fair "when it changed the guess, who was right" report.
+
+### Recommendations
+
+**1. Order check for the Qwen pick + a fair comparison report (task 45).**
+- What: (a) run each question twice, list normal and reversed; a model's pick counts only if both runs name the same thing,
+  otherwise the question keeps the guesser's own first guess and the usual wording (exactly what happens today for an unusable
+  reply). Log how often each model flips. (b) `daily.pick_report`: per model, how often its pick differs from the guesser's, and
+  on those questions who was right (model / guesser / neither); store which name the question showed (`shown`) in the answers log.
+  (c) CPU tests with fake models.
+- Why here: Alex is comparing his abliterated model with the original Qwen. Only the questions where a model **changes** the
+  guess can show whether it adds anything; counting them separately is the same idea as the paired, box-by-box comparisons used
+  for the detector (`paired_differences`, task 44). The order check removes the "copied the first name" answers that would
+  otherwise inflate the agreement and make the two Qwen models look alike. Storing `shown` lets a later check see whether answers
+  lean toward the name the question happened to ask about (people tend to say "yes" to the name shown).
+- Expected gain: fewer wrong Qwen picks reaching the quiz (picks that flip with the order are the unreliable ones), and in ~2-3
+  weeks of answers a trustworthy answer to "does Qwen help, and which one". Effort: ~50 lines + tests, no new dependency.
+  Risk: low; cost is 2x a few seconds of generation; if a model flips a lot, more questions simply fall back to today's wording.
+  Licence: own code; Qwen2.5-1.5B-Instruct is Apache-2.0.
+- How: see ROADMAP task 45 for names, defaults (`ORDER_CHECK = True`) and acceptance tests. Do not hide the percentages or change
+  `CANDIDATES`; that would change Alex's design and the report should first show whether it matters.
+
+### Considered but not recommended
+- **Scoring each name by its probability instead of letting Qwen write an answer (log-likelihood / "cloze" scoring):** no
+  unreadable replies and a real confidence per name, but it needs a second code path (and a second call for the question wording);
+  try it only if task 45 shows many unusable or flipping replies.
+- **Forcing valid JSON with constrained decoding (Outlines, XGrammar, lm-format-enforcer):** `parse_reply` already falls back
+  safely; one more dependency for a problem nobody has measured yet. The "could not be used" log line will show whether it matters.
+- **Full permutation averaging (all 5! orders, or PriDe's prior estimate):** two orders catch most position effects for ~2x cost;
+  more orders cost more than the ~20 questions a day can justify.
+- **New detectors / depth models:** nothing new and permissive since 12-19.
+
+### For Alex to decide
+- **A newer Qwen in the comparison:** Qwen3-1.7B and Qwen3-4B-Instruct-2507 are **Apache-2.0** (commercial use fine) and newer than
+  Qwen2.5-1.5B; the 4B one in float16 fits a free T4 for ~20 short questions. Adding one as a third model to the comparison is a
+  model choice, so it is yours. (Careful: some Qwen2.5 sizes, such as 3B, use a different, more restrictive Qwen licence; 1.5B is
+  Apache-2.0.)
+- **The abliterated model:** "abliteration" removes a model's habit of refusing requests. Naming household objects never triggers
+  refusals, so it is not expected to help here, and studies show it can cost a little general ability (one study found the Qwen
+  family loses more than others; a 2026 Qwen2.5 study found changes mostly within noise). Your comparison will settle it; task 45
+  makes that comparison fair. It is a derivative of an Apache-2.0 model, so keep the licence notice if you ever ship it.
+- **Letting the helper see the photo:** Qwen3-VL-2B (Apache-2.0, noted 11-19 as a labeller) could look at the crop instead of only
+  reading names. Bigger step; worth it only after the text-only comparison has a few weeks of answers.
+- Still open from earlier days: stricter promotion rule after task 44 (12-19); task 43 Pi-size drop (12-18); SigLIP 2 (12-16).
+
+### Sources
+- Repo (#97 branch + main at 3dc0acb): `claudeknows/language.py` (`CANDIDATES = 5`, `messages`, `parse_reply`, `ask`),
+  `claudeknows/daily.py` (`process_objects(qwen=...)`, `answer`, `pick_accuracy`), `notebooks/daily_discovery.ipynb`.
+- Large Language Models Are Not Robust Multiple Choice Selectors (PriDe, ICLR 2024): https://arxiv.org/pdf/2309.03882
+- LLMs' sensitivity to the order of options: https://arxiv.org/pdf/2308.11483 ; permutation bias metric (2025):
+  https://arxiv.org/abs/2511.21709v1
+- Bits or permutations? (small local models, option-order averaging, 2026): https://arxiv.org/pdf/2611.14413 (arXiv was not
+  reachable from this session; details from search listings)
+- Few random orders suffice for most models (EMNLP 2026 Findings): https://aclanthology.org/2026.findings-emnlp.1444.pdf
+- Anchoring on numbers in prompts: https://aclanthology.org/2026.acl-short.16/ ; https://arxiv.org/pdf/2511.05766
+- Candidate log-likelihood scoring vs generation: https://arxiv.org/pdf/2608.03854 ; https://arxiv.org/pdf/2607.03801
+- Abliteration costs: https://arxiv.org/html/2512.13655v1 ; https://arxiv.org/pdf/2612.06691 ; https://arxiv.org/pdf/2503.17365
+- Qwen3 licence (Apache-2.0): https://qwenlm.github.io/blog/qwen3/ ; https://huggingface.co/Qwen/Qwen3-4B-Instruct-2507
+- Detector licences: https://roboflow.com/blog/best-commercially-usable-object-detection-models
+
+## 2026-12-19
+
+**Summary.** Seven pull requests are open. The newest, #96 (dev 12-18, task 29q), already contains #95, #94, #93, #92, #90 and
+#89, so I started from #96. Tasks 29r, 29s and 37-43 still wait for the dev routine, so the queue is long and I kept today to
+**one small, report-only task (44)**. Fresh searches again found **no new permissively licensed detector or depth model**: a
+November 2026 Roboflow guide confirms RF-DETR Nano-Large stay Apache-2.0 (other sizes under a different licence); Depth Pro 2 is
+research-only; MetricAnything and UniDepthV2 still have no confirmed licence or small weights. The new idea today comes from a 2026
+paper, **"Differences in Detection: Explainability Where it Matters" (DnD, arXiv 2606.07503)**. It compares two detectors **box by
+box** instead of by two summary scores: which ground-truth objects both find, which only one finds, and which both miss. The
+same idea for classifiers is the "negative flip" (Positive-Congruent Training, CVPR 2021): things the old model got right and
+the new one gets wrong. This matters here because claudeknows **retrains itself** and promotes a new version on mAP alone. A
+version can gain on some far keys and silently stop finding others; the per-object margin only catches it if the net mAP drops.
+Forgetting is the main risk of the self-training loop (tasks 37 and 41 are about it), and today nothing shows it object by object.
+
+### Recommendations
+
+**1. Say which gold objects a new model version lost (task 44, report only).**
+- What: `detector.box_flips(results_a, results_b)` on the two `predict_samples` results the retrain gate already computes on the
+  gold set (`retrain.py`, `cur_res`/`cand_res`). Each gold box falls in one of 4 buckets: both found, only the old one found
+  (**lost**), only the new one found (gained), both missed, at each model's own saved cut-off, with the same greedy matching as
+  `_match`. Lost boxes are also counted per size bin (near/middle/far) and listed by photo name in the Colab output only (never
+  committed). One plain line per object in the loop summary, in `detector compare` and in the grow summary, e.g. "keys (40 gold
+  boxes): both found 25, new one also finds 6, new one LOST 3 (2 far), both miss 6".
+- Why here: Alex's design rule is that a new version replaces the old one only if it beats it and no object gets worse. mAP can
+  rise while specific objects are forgotten (gains and losses cancel). Box-by-box counts show the forgetting directly, and the list
+  of lost photos is something Alex can look at in the gold set. It also gives tasks 37 (grow forgetting) and 41 a concrete
+  measure. DnD reports that this kind of comparison shows shared and individual mistakes that mAP and TIDE cannot; it is meant to
+  sit next to them, like 29r's TIDE-style breakdown.
+- Expected gain: no accuracy gain by itself; it makes regressions visible and gives evidence for a future, stricter gate (see "For
+  Alex to decide"). Effort: ~60 lines + tests, no new dependency, no extra predictions in the retrain gate (two small gold passes in
+  grow). Risk: very low (report only; `_match` refactor guarded by a same-counts test). Licence: own code, nothing new.
+
+### Considered but not recommended
+- **Training to avoid negative flips (Positive-Congruent Training, ELODI ensemble distillation):** designed for classifiers, needs
+  the old model as a teacher in every training step (more Colab time) and changes the recipe; wait until task 44 shows lost
+  boxes are actually a problem.
+- **Averaging old and new weights (BCWI weight interpolation, 2023):** cheap way to cut regressions when data changes, but it is a
+  new training/promotion step and grow models have extra classes, so old and new heads do not line up. Revisit after task 44.
+- **New detectors / depth models:** nothing new and permissive since 12-18 (RF-DETR N-L Apache-2.0; Depth Pro 2 research-only;
+  MetricAnything / UniDepthV2 licences unconfirmed).
+- **A faster or newer TIDE:** none found; task 29r's breakdown stays the plan.
+
+### For Alex to decide
+- **After task 44 has run a few times:** whether a new version should also be refused when it loses more than a few gold boxes the
+  current one found (for example more than 5% of an object's found boxes, or any "near" box). That changes your promotion rule, so
+  it is your call; task 44 only reports.
+- Still open: what to do if task 43 shows a big drop at the Pi size (12-18); SigLIP 2 for the fingerprint/naming (12-16, 12-13);
+  "use the credits file" for the frozen photo set (dev 12-18).
+
+### Sources
+- Repo (#96 branch at c00da32): `claudeknows/retrain.py` (`decide`, `OBJECT_MARGIN = 0.02`, gate uses `paired_differences` on
+  `cur_res`/`cand_res`), `claudeknows/grow.py` (`should_promote` on gold mAP only), `claudeknows/detector.py` (`_match`,
+  `predict_samples`, `size_bin`).
+- Differences in Detection: Explainability Where it Matters (Theodoridis, Maucher, Schilling, 2026): https://arxiv.org/abs/2606.07503
+  (arXiv itself was not reachable from this session; details from the abstract and listings:
+  https://www.researchgate.net/publication/406351321_Differences_in_Detection_Explainability_Where_it_Matters ,
+  https://bytez.com/docs/arxiv/2606.07503/paper)
+- Positive-Congruent Training (negative flips), CVPR 2021:
+  https://openaccess.thecvf.com/content/CVPR2021/papers/Yan_Positive-Congruent_Training_Towards_Regression-Free_Model_Updates_CVPR_2021_paper.pdf ;
+  ELODI: https://arxiv.org/abs/2205.06265 ; BCWI weight interpolation: https://arxiv.org/abs/2301.10546
+- TIDE: https://arxiv.org/abs/2008.08115 ; https://github.com/dbolya/tide
+- Licences: https://roboflow.com/blog/best-commercially-usable-object-detection-models ;
+  https://huggingface.co/apple/DepthPro2-L ; MetricAnything: https://arxiv.org/abs/2601.22054
+
+## 2026-12-18
+
+**Summary.** Five pull requests are open. The newest, #94 (research 12-17), already contains #93 (dev 12-16), #92, #90 and
+#89, so I started from #94. Tasks 29q-29s and 37-41 still wait for the dev routine. Fresh searches again found **no new
+permissively licensed detector or depth model** (RF-DETR, D-FINE/DEIM, RT-DETR stay the Apache-2.0 detectors; Depth Anything V2
+Small and its metric-indoor Small stay the Apache-2.0 depth models; Apple Depth Pro 2 S is research-only, see 12-17). Today I
+looked at the one part of the project no research entry has covered yet: **the Raspberry Pi code** (`pi/record.py`,
+`pi/recognise.py`, `claudeknows/export_pi.py`, tasks 34-35). Alex added robot wiring diagrams on 12-14, so the robot is coming.
+I found two problems. **(1) The Pi filming script will probably throw away nearly all of its photos.** It measures sharpness
+on the full 1920x1080 camera picture with the threshold 60. The rest of the project measures it on a 256 px copy (task 29i), because
+a bigger picture of the same scene scores much lower. I checked this: one synthetic test scene scored 27 at 1920 px (below 60, so
+"blurry"), 182 at 960 px and 1,413 at 256 px. The camera also lets auto-exposure use long shutter times in a dim room, which smears
+photos once the robot (or Alex carrying the Pi) moves. **(2) The Pi model is never checked at the size it runs at.** The detector is
+trained on 640x960 photos, but the Pi export runs it at 320x480. Objects are then half as big as in training, and studies on
+train/test scale differences (SNIP, "fixing the train-test resolution discrepancy") report clear drops when they differ, worst for
+small objects. Today nothing measures that drop. The per-object cut-offs saved for the Pi were also chosen at full size. Torchvision's
+own low-resolution version of this exact model (`fasterrcnn_mobilenet_v3_large_320_fpn`, same weights layout) also keeps only 150
+candidate boxes instead of 1,000, which saves a lot of the second stage's work. The export keeps all 1,000. **Two roadmap changes:
+tasks 42 and 43.**
+
+### Recommendations
+
+**1. Pi filming: judge sharpness like the rest of the project, cap the shutter time, log what the camera did (task 42).**
+- What: `record.sharpness` scores a copy shrunk to 256 px (long side, `INTER_AREA`), as `frames.blur_score` does (threshold 60
+  unchanged; `record.py` stays standalone, so copy the constant). A new `--max-exposure-ms` (default 16, about 1/60 s; 0 = the
+  camera's own choice) sets libcamera's `FrameDurationLimits` maximum after `cam.start()`. libcamera documents that this maximum
+  caps the shutter time auto-exposure may choose, and auto-exposure raises gain instead. Each photo's `ExposureTime`,
+  `AnalogueGain` and sharpness (from `capture_request()` metadata) go into `footage/<date>/log.csv`. The end-of-run line says how
+  many photos were kept, how many were dropped as blurry and how many as repeats, plus the median shutter time and gain.
+- Why here: phase 5 (robot films daily) feeds the whole discovery loop. If almost every photo fails the sharpness check, the
+  daily notebook gets nothing and nobody can tell why. Capping the shutter time attacks motion blur at the source. The 29e "phone
+  camera" augmentation only teaches the detector to cope with blur. It does not make the robot's photos sharper.
+- Expected gain: in the synthetic test above, the current check rejects a sharp 1080p scene. After the fix the same check means
+  the same thing as for phone walks. The shutter cap trades blur for some noise in dim rooms; the log shows which way to tune it.
+  Effort: ~40 lines + tests. Risk: low. If `set_controls` fails on some camera, log it and carry on. Licence: no new code
+  (picamera2 is BSD-2-Clause and already used).
+
+**2. Pi export: fewer candidate boxes, and a check of accuracy and speed at the Pi size (task 43, report only).**
+- What: `export_pi.export(..., proposals=150)` sets the region-proposal "testing" limits (`model.rpn._pre_nms_top_n["testing"]`,
+  `_post_nms_top_n["testing"]`) to 150, as torchvision's 320 model does, and records it in the json. New `export_pi.check(...)`
+  scores the same photos (the gold set in the grow notebook) twice. First at the checkpoint's own size with 1,000 candidates, then
+  with the Pi settings. It prints AP@0.5 and recall at the saved cut-offs per object and per size bin (near/middle/far). It also
+  checks that the ONNX file gives the same boxes as PyTorch (within 2 px for scores > 0.5) and times the ONNX model on CPU with 4
+  threads (the Pi 5 has 4 cores). The result is saved under `"check"` in the json and printed as plain lines, e.g. "At the Pi size
+  the model finds 81% of what it finds at full size (far objects: 52%)".
+- Why here: phase 6 (live on the Pi) only makes sense if we know how much the smaller size costs, and today the json's cut-offs and
+  the README promise ("a few frames per second") are untested. This tells Alex whether the Pi version is good enough or needs its own
+  training at the Pi size (see "For Alex to decide").
+- Expected gain: fewer candidate boxes should make the second stage several times cheaper (it runs once per candidate), at little
+  accuracy cost. The check says whether that holds. No benchmark of this exact model on a Pi 5 was found, and published Pi 5 numbers
+  for other CNNs differ about 3x between sources, so the check measures speed instead of guessing. Effort: ~70 lines + tests. Risk:
+  low (report only; if 150 candidates lose more than 1 point of overall AP, it says so and keeps 1,000). Licence: torchvision
+  BSD-3-Clause, onnxruntime MIT.
+
+### Considered but not recommended
+- **INT8 quantisation of the Pi model (onnxruntime static QDQ):** a Pi 5 write-up shows static INT8 helps CNNs, while dynamic
+  quantisation barely does. But a two-stage Faster R-CNN with RoIAlign is awkward to quantise, and we do not yet know the
+  speed at float32. Revisit once task 43 reports the time per photo.
+- **Switching the Pi to a one-stage detector (YOLO26 / Arm-optimised RT-DETR):** YOLO26 is AGPL-3.0. Arm's RT-DETR-L Pi package
+  needs a new training pipeline. That would change Alex's detector choice, so it is not for me to add.
+- **Training the main model at several sizes (multi-scale) so it also works at 320 px:** may be the right fix, but only if task 43
+  shows a big drop. Listed under "For Alex to decide".
+- **New detectors / depth models:** nothing new and permissive since 12-17.
+
+### For Alex to decide
+- **If task 43 shows a big drop at the Pi size** (say, under 80% of full-size AP, or far objects under 50%): whether to train a
+  separate Pi version at 320x480 (or train with random sizes 320-640). That would be a second model to keep, so it is your call.
+- Still open: SigLIP 2 as a third column in the task 40 report and the fingerprint switch (12-16, 12-13); hard photos in the gold
+  set (11-26); RF-DETR / DEIMv2 (10-16); Depth Anything V3 Small (10-19); SAM 3 as a third labeller (11-07).
+
+### Sources
+- Repo (#94 branch at d4deaf3): `pi/record.py` (`BLUR_MIN = 60` on the full 1920x1080 picture, `create_still_configuration`, no
+  exposure limit), `pi/recognise.py`, `claudeknows/export_pi.py` (`PI_SIZE = (320, 480)`, cut-offs copied from the checkpoint),
+  `claudeknows/frames.py` (`BLUR_SIDE = 256`, task 29i), `claudeknows/detector.py` (`IMAGE_SIZE = (640, 960)`),
+  `notebooks/grow_detector.ipynb` (export step).
+- Own check (OpenCV 4, synthetic scene, variance of the Laplacian): sharp 27.4 / 182.1 / 1412.7 and 15 px motion blur
+  14.2 / 95.8 / 953.8 at 1920 / 960 / 256 px.
+- torchvision `faster_rcnn.py` (320 variant: `min_size` 320, `max_size` 640, `rpn_pre/post_nms_top_n_test` 150; COCO box mAP
+  22.8 at 0.72 GFLOPs vs 32.8 at 4.49 GFLOPs): https://github.com/pytorch/vision/blob/main/torchvision/models/detection/faster_rcnn.py
+- SNIP, scale differences between training and testing: https://arxiv.org/abs/1711.08189 ; Fixing the train-test resolution
+  discrepancy: https://arxiv.org/abs/1906.06423 ; small-object annotation and test-time upscaling: https://arxiv.org/abs/2412.05611
+- libcamera `FrameDurationLimits` caps the auto-exposure shutter: https://patchwork.libcamera.org/series/1537/mbox ;
+  https://lists.libcamera.org/pipermail/libcamera-devel/2021-January/016209.html ; libcamera AE design:
+  https://docs.libcamera.org/master/design/ae.html ; picamera2 manual:
+  https://pip-assets.raspberrypi.com/categories/786-raspberry-pi-camera-module-3/documents/RP-008156-DS-2-picamera2-manual.pdf
+- ONNX Runtime INT8 on Pi 5 (static vs dynamic): https://zenn.dev/ux_xu/articles/ort-int8-ptq-cnn ; other Pi 5 numbers:
+  https://dev.to/tildalice/raspberry-pi-5-vs-jetson-nano-mobilenet-inference-38ms-gap-1hb5 ; Arm RT-DETR on Pi 5:
+  https://huggingface.co/Arm/rtdetr-l-onnx-raspberry
+- Licences: https://roboflow.com/blog/best-commercially-usable-object-detection-models ;
+  https://huggingface.co/depth-anything/Depth-Anything-V2-Small ; https://huggingface.co/apple/DepthPro2-S
+
+## 2026-12-17
+
+**Summary.** Four pull requests are open: #93 (dev 12-16, task 29o), which already contains #92 (research 12-16), #90 (research
+12-15) and #89 (wiring diagrams). I started from #93, the newest. Tasks 29q-29s and 37-40 are still waiting for the dev routine, so
+the queue is already long. Fresh searches again found **no new permissively licensed detector or depth model**: RF-DETR N-L and
+D-FINE/DEIM stay the Apache-2.0 detectors, YOLO26 is AGPL-3.0, Depth Anything V2 Small (and its metric-indoor Small) and Depth
+Anything 3 Small stay Apache-2.0, and Apple's Depth Pro 2 S is research-only. Today I looked at a gap in the open-world code that no
+earlier entry covered: **how `discover.group_sightings` decides that boxes in different photos are the same thing.** It uses only the
+SigLIP fingerprint. But walk and robot photos are a *time-ordered* sequence (one per second), and an object barely moves between
+neighbouring photos. When Alex walks past a bottle, its look changes with the angle, so its fingerprint can drop below 0.88 and one
+bottle becomes two or three "objects". That means duplicate quiz questions, and each copy gets fewer varied views (the views that teach
+"any angle"). Video work handles this in the same way: link detections in neighbouring frames into short tracks first, then compare
+tracks. Track-consistency clustering (ODCT), must-link rules in video face clustering, and the 2026 EPIC-Kitchens zero-shot object
+re-identification study all do this. That study's pipeline adds an overlap (IoU) term to appearance similarity as one of four
+stages, together lifting mAP from 45.3% to 52.8%. The project already uses this idea for learning-loop questions (29c), but not in the
+open-world grouping. **One roadmap change: task 41.**
+
+### Recommendation (added to ROADMAP.md as task 41)
+
+**1. Link sightings in neighbouring photos into short tracks before grouping by fingerprint.**
+- What: `discover.link_tracks` joins a box to a track whose last box is 1-2 photos earlier, overlaps it (IoU >= 0.2) and still looks
+  fairly alike (cosine >= 0.75, looser than the 0.88 used between far-apart photos). One box per photo per track, max 8 photos per
+  track. `group_sightings` then merges *tracks* by their average fingerprint with today's 0.88 rule and today's "never two boxes of one
+  photo" rule. `link=0` gives exactly today's result. Full spec in task 41.
+- Why here: Alex's third goal is "any angle". A track carries the object through the angle change, so the averaged fingerprint and the
+  saved views cover more angles. Fewer duplicate objects also means fewer wasted places among the 40 daily questions, and fewer chances
+  that the same bottle is answered twice under two names.
+- Expected gain: not measurable from papers for this setting. The ODCT and face-clustering results and the EPIC-Kitchens IoU stage
+  show position/time clues help, but each paper uses a different setup. The new log line ("N objects, M without linking") will show
+  the effect on Alex's own walks. Effort: ~70 lines + tests, no new model, no extra Colab time. Risk: low-medium. A track could drift
+  from an object onto a neighbour (keys next to a wallet). The 0.75 appearance check against the *last* box, the IoU check and the
+  8-photo cap limit this, and the merge step between tracks stays as strict as today. Licence: no new code or weights.
+- Order: after 37-40. It touches the same `discover.py`/`daily.py` code as 39 and 40, and those two are already specified.
+
+### Considered but not recommended
+- **k-reciprocal re-ranking (EPIC-Kitchens ReID stage 4):** helps big galleries. Alex's object memory is small (a few names, <= 60
+  views each), and task 39's margin rule already guards against near ties. Not worth it yet.
+- **Fusing SAM 3 + DINOv2 + CLIP fingerprints (same study):** three models per crop is heavy for free Colab. Task 40 already measures
+  DINOv2 against SigLIP on Alex's answers, so wait for that report. SAM 3's licence was discussed 11-07.
+- **Learned association models (MASA, CVPR 2024; SAM2-OV, AAAI 2026; GOVTrack, CVPR 2026):** built for dense video at 25-30 fps.
+  Our photos are one per second and thinned, so simple box overlap plus fingerprint is enough. MASA's licence could not be confirmed
+  from search results.
+- **Generalizable everyday-object re-ID (arXiv 2612.09282, Dec 2026) and REMIND indoor re-ID for robots (arXiv 2607.09267):**
+  relevant to the robot phase, but I could only see reference lists, not methods or licences. Recheck when arxiv.org is reachable.
+- **New detectors/depth:** nothing new and permissive (see summary).
+
+### For Alex to decide
+- Nothing new. Still open: SigLIP 2 as a third column in the task 40 report and the fingerprint switch (12-16, 12-13); hard photos in
+  the gold set (11-26); RF-DETR / DEIMv2 (10-16); Depth Anything V3 Small (10-19); SAM 3 as a third labeller (11-07).
+
+### Sources
+- Repo (#93 branch at cc9a22e): `claudeknows/discover.py` (`group_sightings`, `SAME_OBJECT = 0.88`, `photo_list` sorted + thinned to
+  200), `claudeknows/frames.py` (`<video>__f0001.jpg` in time order), `pi/record.py` (`HHMMSS_micro.jpg`),
+  `notebooks/daily_discovery.ipynb` (1 photo/s per walk, `discover` per walk), task 29c (question tracks, research 11-16).
+- Zero-shot object re-identification in egocentric kitchen videos (May 2026; 45.3% -> 52.8% mAP with background suppression, fusion,
+  IoU-augmented similarity, re-ranking): https://arxiv.org/abs/2605.26383 ; https://chatpaper.com/paper/286860
+- ODCT, online deep clustering with video track consistency: https://arxiv.org/abs/2206.03086
+- Video face clustering with must-link / cannot-link: https://arxiv.org/abs/1903.01000
+- VVitCutLER (temporal consistency for unsupervised video object discovery, 2026): https://arxiv.org/abs/2605.17584
+- MASA: https://github.com/siyuanliii/masa ; SAM2-OV: https://ojs.aaai.org/index.php/AAAI/article/view/37301 ;
+  GOVTrack: https://openaccess.thecvf.com/content/CVPR2026F/papers/Qian_GOVTrack_Towards_Generative_Open-Vocabulary_Multi-Object_Tracking_CVPRF_2026_paper.pdf
+- Everyday-object re-ID: https://arxiv.org/abs/2612.09282 ; REMIND: https://arxiv.org/abs/2607.09267
+- Licences: https://roboflow.com/blog/best-commercially-usable-object-detection-models ; https://huggingface.co/apple/DepthPro2-S ;
+  https://huggingface.co/depth-anything/da3-small ; https://huggingface.co/depth-anything/Depth-Anything-V2-Small
+- Note: arxiv.org could not be opened from this session (network setting), so paper details come from search summaries.
+
+## 2026-12-16
+
+**Summary.** Two pull requests are open: #90 (research 12-15, adds tasks 37-39) and #89 (robot wiring diagrams, no code). I
+started from #90, the newest. No code has changed since 12-15, so tasks 37-39 are still waiting for the dev routine. Fresh searches
+again found **no new permissively licensed detector or depth model**: Depth Anything V2 Small and Depth Anything 3 Small stay the
+Apache-2.0 depth options (DA3 Small gives relative depth, not metres), and RF-DETR / D-FINE stay the Apache-2.0 detectors. So I
+went back to the one saved idea not yet on the roadmap: the **"same physical thing" fingerprint** (12-13 rec 2). Two new results
+sharpen it. A September 2026 one-shot wine-label benchmark found **SigLIP 2 far ahead of DINO** (94.7% vs ~34-36% top-1), the
+opposite of the Doppeldwarf statues result (DINOv2 93.1%, CLIP ~83%). Printed text on labels suits text-trained models, while plain
+shapes suit DINOv2. Alex's household things (bottles with logos, plain keys, trainers) sit in between, so **neither paper can decide
+it; only Alex's answers can.** The same wine study found that cutting background away from the crop raised DINOv2 from 35.9% to
+47.3% but barely moved SigLIP 2 (93.2% to 93.5%), so a DINOv2 fingerprint should use a **tight crop**. The comparison needs about
+two weeks of answers, so the vectors must start being recorded *now*: today `answers.jsonl` keeps neither fingerprint, and a question
+(with its `vec`) is deleted once answered, so nothing can be measured later. **One roadmap change: task 40 (record + report only).**
+
+### Recommendation (added to ROADMAP.md as task 40)
+
+**1. Record a DINOv2 fingerprint next to SigLIP on every object, question, memory view and answer, plus a report (no decisions change).**
+- What: `discover.dino_model()` with `facebook/dinov2-small` (ViT-S/14, 22M parameters, Apache-2.0 code and weights), CLS token,
+  L2-normalised, on a tight crop (`pad=0.0`). Each object gets `_id_vec` (mean of its sightings). It is stored as `id_vec` in questions,
+  in a row-aligned `id_vecs.npz` in object memory, and in `answers.jsonl` together with `vec` and the final owner.
+  `daily.fingerprint_report` does leave-one-out nearest-neighbour matching over answered rows for SigLIP, DINOv2 and their average.
+  It reports top-1 owner accuracy and the wrong-match rate at an equal auto-count share. Below 50 answered rows (3+ owners) it says
+  "not enough answers yet". Full spec in task 40.
+- Why here: every phase 3-4 decision ("is this the same thing I saw before?", auto-count, grow's training boxes) rests on this
+  fingerprint. Published evidence points both ways (Doppeldwarf for DINOv2, wine labels and CVPR 2025 ILIAS for SigLIP-family models),
+  so it has to be measured on Alex's objects. Recording costs nothing in decisions, and the answers Alex gives anyway become the test.
+  Task 39 also logs `sim`/`margin`, so the two together will show whether a switch would make auto-counting safer.
+- Expected gain: none directly. It gives a fair answer within ~2 weeks of normal use. If DINOv2 (or the average) wins by 5+ points
+  top-1, a later switch would cut wrong auto-counts and wrong groupings. Cost: one extra small model pass per crop (seconds per walk
+  on a T4), ~90 MB download in Colab, ~1.5 KB more per stored view. Effort: ~80 lines + tests. Risk: low (report only; loading failure
+  is logged and skipped). Licence: DINOv2 Apache-2.0 (Meta relicensed it from CC-BY-NC in 2023; download the official
+  `facebook/dinov2-small`, not an old re-host). **Not DINOv3** (Meta's own licence, see 12-13).
+
+### Considered but not recommended
+- **Patch-wise matching ("Patchify", WACV 2026):** comparing many small windows instead of one whole-crop fingerprint beats global
+  fingerprints for instance retrieval. Our crops are already tight object boxes from OWLv2, so most of its gain (finding the object
+  inside a big photo) is already ours, and it multiplies storage and compute. Revisit if task 40 shows both fingerprints struggling.
+- **View synthesis for one-shot enrolment (wine-label paper):** making extra rotated views of a single photo helped DINO a lot. Alex's
+  walks already give several real views per object, so not needed.
+- **Personal-object memory systems (Bring My Cup / VAP, Dec 2025-Jan 2026; VisualMem, NeurIPS 2026; VOPID, Nov 2026):** they confirm
+  the project's design (a few reference views as a non-parametric memory plus open-vocabulary detection plus embedding matching). VOPID
+  also notes that look-alike items of the same kind are still the main failure, which is what tasks 39 and 40 target. Nothing new to
+  copy; the VLM-based ones (e.g. a 27B model) are far too big for free Colab.
+- **New detectors / depth:** nothing new and permissive since 12-15. A December 2026 paper on keeping open-vocabulary meaning in
+  one-stage detectors (arXiv 2612.16873) has no released weights/licence I could confirm.
+
+### For Alex to decide
+- **Whether to add SigLIP 2 as a third column in the task 40 report.** It would show, on your own answers, whether SigLIP 2
+  (`google/siglip2-base-patch16-224`, Apache-2.0) recognises your things better than today's SigLIP, without changing anything. It
+  is your model choice, so I did not add it. If yes, it needs `max_length=64` set explicitly (see 12-13).
+- **Switching fingerprints** once the task 40 report has 50+ answers (suggested rule: switch only if top-1 improves by 5+ points).
+- Still open: SigLIP 2 for naming (12-13); moving 29q/29s before 29o (12-09); hard photos in the gold set (11-26); RF-DETR / DEIMv2
+  (10-16); Depth Anything V3 Small (10-19); SAM 3 as a third labeller (11-07).
+
+### Sources
+- Repo (#90 branch at f53e583): `claudeknows/discover.py` (`siglip_model`, `crop(pad=0.1)`, `group_sightings`, `_vec`),
+  `claudeknows/memory.py` (`vecs.npz`, `recognise`, `MAX_VIEWS = 60`), `claudeknows/daily.py` (`process_objects`, `answer` writes
+  `answers.jsonl` without vectors and removes the question).
+- Wine-label one-shot benchmark (Sep 2026; SigLIP 2-B 94.74% top-1 vs DINO ViT-S/16 34.09%, DINOv2-S 35.9% -> 47.3% with a tight SAM
+  crop): https://arxiv.org/abs/2609.33359 ; summary https://deeplearn.org/arxiv/885522/when-does-geometric-view-synthesis-help-wine-label-retrieval
+- Doppeldwarf near-identical retrieval (DINOv2 93.1%): https://arxiv.org/abs/2611.27490
+- ILIAS (CVPR 2025): https://vrg.fel.cvut.cz/ilias/
+- Patchify (WACV 2026): https://arxiv.org/abs/2512.12610 ; https://wacv.thecvf.com/virtual/2026/poster/737
+- Swiss DINO (one-shot personal object search on DINOv2): https://arxiv.org/abs/2407.07541
+- Bring My Cup / VAP: https://arxiv.org/abs/2512.20014 ; VisualMem: https://neurips.cc/virtual/2026/poster/154605 ;
+  VOPID: https://arxiv.org/abs/2611.39315
+- DINOv2 licence: https://huggingface.co/facebook/dinov2-small ;
+  https://ai.facebook.com/blog/dinov2-facet-computer-vision-fairness-evaluation/
+- Depth: https://huggingface.co/depth-anything/da3-small ; https://roboflow.com/model-licenses/depth-anything-v2
+- Note: arxiv.org could not be opened from this session (network setting), so arXiv numbers come from search summaries and mirrors.
+
+## 2026-12-15
+
+**Summary.** The blocker from the last two runs is gone: #83 (open-world discovery, tasks 30-35) and #84/#86 are now in `main`,
+and only #89 (robot wiring diagrams, no code) is open. I started from #89's branch, as the routine requires. I checked the code again:
+none of the four recommendations from 12-13 and 12-14 has been built yet. `grow.py` still uses a fixed `REPLAY_SCORE = 0.7`, replays
+only the current model's confident boxes and trains with its own simple loop. `daily.process_objects` still auto-counts on one
+nearest view >= 0.92. The quiz cap went from 15 to 40 questions per run (6a4d50d), and a phone quiz page was added (e5fbcaf).
+Fresh searches found **no new permissively licensed detector or depth model** since 12-14. RF-DETR N-L (Apache-2.0) and D-FINE/DEIM
+(Apache-2.0) are still the options; YOLO26 is AGPL-3.0 (do not use); Depth Anything 3 Small is Apache-2.0 (already noted 10-19);
+DepthART (~6M parameters, ACM MM 2026) still has no confirmed weights or licence. So today's work is to **turn three of the saved
+recommendations into roadmap tasks 37-39**. Reasoning, gains and sources are in the 12-13 and 12-14 entries below; only what changed is
+written here.
+
+### Recommendations (added to ROADMAP.md as tasks 37-39)
+
+**1. Task 37: grow runs replay the real labelled original photos and use per-object replay cut-offs** (12-14 rec 1).
+- Change from 12-14: the "ignore box" part no longer depends on 29s, which is not built yet. The unsure boxes are simply painted
+  with the photo's mean colour inside `grow.py`, the same idea as 29s(c), so task 37 can be done on its own.
+- Why first: it removes the main cause of forgetting ("background shift"). Without it, `my_things.pt` will probably keep failing the
+  gold-set gate, so Alex's named things never reach the detector. Effort ~50 lines + tests; risk low (the gate is unchanged).
+
+**2. Task 38: grow runs use `train_detector`, the main recipe** (12-14 rec 2).
+- Change from 12-14: written so the dev routine adds a `classes` argument to `train_detector` with a byte-identical default. It also
+  converts grow's `(path, boxes)` tuples to `DetSample`, because `train_detector` takes `DetSample`s.
+- Why: mixed precision, warm-up + cosine, early stopping and resume after a Colab disconnect, with one training loop to maintain
+  instead of two. Effort ~60 lines; risk low.
+
+**3. Task 39: auto-count a sighting only with a clear margin over the runner-up, plus spot-check audits** (12-13 rec 1).
+- Change from 12-13: the cap is now 40 questions, so the audit allows up to 3 per day (was 2 of 15). Audits appear on the new
+  phone quiz page like any other question. A typed *different* name also counts as an audit "no".
+- Why: auto-counted sightings go straight into grow's training data. The margin rule cut false acceptances ~3x in the near-identical
+  objects study cited on 12-13.
+
+### Considered but not recommended
+- **DINOv2 "identity" fingerprint (12-13 rec 2):** still worth measuring, but it was left out today to stay within the 3-change limit.
+  Task 39's logged `sim`/`margin` values will also make that measurement fairer later. Next research run.
+- **Smarter choice of which 40 questions to ask (open-set active learning, e.g. "Revisiting Unknowns", arXiv 2603.07898; ALOE,
+  2411.06353):** these papers pick moderately uncertain, diverse samples. "Most-seen first" is a sensible start for a home with a few
+  hundred objects. Revisit once Alex's answer log shows many skipped or "don't care" questions.
+- **Question fatigue with 40 questions:** studies disagree (Hata et al. CSCW 2017: accuracy on yes/no crowd tasks is stable over time;
+  Liao et al. 2025: more mistakes at the start and end of long shifts, measured over hours). 40 yes/no taps take a few minutes, well
+  below where fatigue was seen. No change. Task 39's audits will show it if answers get sloppy.
+- **YOLO26:** AGPL-3.0, so not allowed for possible commercial use.
+
+### For Alex to decide
+- Nothing new. Still open from earlier entries: SigLIP 2 and the fingerprint switch (12-13); moving 29q/29s before 29o (12-09); hard
+  photos in the gold set (11-26); RF-DETR / DEIMv2 (10-16); Depth Anything V3 Small (10-19); SAM 3 as a third labeller (11-07).
+
+### Sources
+- Repo (`main` at 8555311 + #89): `claudeknows/grow.py` (`REPLAY_SCORE`, `add_replay`, `train`), `claudeknows/daily.py`
+  (`QUESTIONS_PER_DAY = 40`, `SURE = 0.92`), `claudeknows/memory.py` (`recognise`), `claudeknows/detector.py` (`train_detector`).
+- Licences: https://roboflow.com/blog/best-commercially-usable-object-detection-models ; YOLO26 (AGPL):
+  https://learnopencv.com/yolov26-real-time-deployment/ ; Depth Anything 3 Small: https://huggingface.co/depth-anything/da3-small ;
+  DepthART report: https://finance.sina.cn/stock/jdts/2026-10-07/detail-iniuksym4764240.d.html
+- Open-set active learning: https://arxiv.org/abs/2603.07898 ; https://arxiv.org/abs/2411.06353 ; https://arxiv.org/abs/2502.19691
+- Annotator fatigue: Hata et al. https://arxiv.org/abs/1609.04855 ; Liao et al. https://arxiv.org/abs/2504.09341
+- Earlier entries for tasks 37-39: 2026-12-14 (PseDet, RCLPOD, One-Shot Replay) and 2026-12-13 (margin rule, audits).
+
 ## 2026-12-14
 
 **Summary.** Nothing has been merged since 12-13. The same 28 pull requests are open, and #82 and #83 still conflict. I started

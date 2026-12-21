@@ -26,7 +26,8 @@ from .autobox import iou
 from .composite import CompositePaste, crop_pool
 from .detection_data import (DetectionDataset, collate, load_distance_photos, scan_detection,
                              scan_negatives, scene_groups,
-                             split_detection)
+                             split_detection, SPLIT_VERSION, photographer_of,
+                             photographer_summary)
 from .objects import OBJECT_NAMES
 
 SIZE_BINS = (("far (small)", 0.0, 0.03), ("middle", 0.03, 0.15), ("near (big)", 0.15, 1.01))
@@ -664,7 +665,8 @@ def train_detector(train_samples, epochs=10, batch_size=4, lr=None, pretrained=T
         model.load_state_dict(ema.module.state_dict())
     if stats is not None:
         stats.update(val_map=val_history, best_epoch=best_epoch or len(history),
-                     epochs_run=len(history), device=device_name(device), amp=bool(amp))
+                     epochs_run=len(history), device=device_name(device), amp=bool(amp),
+                     split_version=SPLIT_VERSION)
         if cooldown_epochs > 0:
             stats["cooldown"] = {k: v for k, v in cool.items() if k != "run"}
         if rfs is not None:
@@ -876,21 +878,26 @@ def predict_samples(model, samples, min_score=0.05, tta=None, stress=False, hidd
     return out
 
 
-def _match(preds, gt, label, cut, iou_thresh=0.5):
-    """(true positives, false positives) for one object in one photo at score cut-off `cut`."""
-    g = [b for l, b in gt if l == label]
-    used, tp, fp = set(), 0, 0
+def _greedy(preds, g, label, cut, iou_thresh=0.5):
+    """Greedy-by-score matching of one object's detections (score >= cut) to its gt boxes `g`.
+    Returns (matched gt indices, unmatched detection boxes)."""
+    used, extra = set(), []
     for _, s, b in sorted((p for p in preds if p[0] == label and p[1] >= cut), key=lambda p: -p[1]):
         best, best_iou = None, iou_thresh
         for j, gb in enumerate(g):
             if j not in used and iou(b, gb) >= best_iou:
                 best, best_iou = j, iou(b, gb)
         if best is None:
-            fp += 1
+            extra.append(b)
         else:
             used.add(best)
-            tp += 1
-    return tp, fp
+    return used, extra
+
+
+def _match(preds, gt, label, cut, iou_thresh=0.5):
+    """(true positives, false positives) for one object in one photo at score cut-off `cut`."""
+    used, extra = _greedy(preds, [b for l, b in gt if l == label], label, cut, iou_thresh)
+    return len(used), len(extra)
 
 
 def cutoff_table(images, classes=OBJECT_NAMES, cuts=None):
@@ -922,6 +929,138 @@ def cutoff_table(images, classes=OBJECT_NAMES, cuts=None):
         p, r = pr(cut)
         out[label] = {"cutoff": cut, "precision": p, "recall": r, "n": n}
     return out
+
+
+# ------------------------------------------- task 29r: what kind of mistakes (TIDE-style)
+
+ERROR_MIN_BOXES = 20  # fewer gt boxes than this for an object: "(too few boxes to say)"
+EXTRA_TYPES = ("loose box", "called another object", "duplicate", "on the background", "other")
+ERROR_HINTS = {
+    "missed (mostly small/far)": "29m practise keys / --zoom-crop-p",
+    "missed": "more photos of this object from new places and angles",
+    "loose box": "box quality: look at the contact sheet (OWLv2 labels)",
+    "on the background": "more background-only photos (--neg-frac)",
+    "called another object": "the objects get confused: tell Alex",
+    "duplicate": "two boxes on one object: tell Alex",
+    "other": "mixed mistakes: look at the photos",
+}
+
+
+def _empty_errors():
+    return {"boxes": 0, "found": 0, "loose box": 0, "called another object": 0, "missed": 0,
+            "missed by size": {name: 0 for name, _, _ in SIZE_BINS},
+            "extra": {t: 0 for t in EXTRA_TYPES}}
+
+
+def error_breakdown(images, classes=OBJECT_NAMES, cuts=None, fg=0.5, bg=0.1):
+    """Sort every mistake into one plain type, per object (task 29r, TIDE-style; report only).
+
+    images: [(sample, gt, preds)] from `predict_samples` (reused, no new predictions). Each
+    object is judged at its cut-off (`cuts` = the model's saved thresholds, else 0.5).
+    Ground-truth boxes are matched greedily by score as in `_match` (same name, IoU >= fg =
+    found). An unmatched gt box is a "loose box" if a same-name detection overlaps it with IoU in
+    [bg, fg), else "called another object" if another object's detection has IoU >= fg, else
+    "missed" (also counted per size bin). An unmatched detection is, in this order: "loose box"
+    (same-name gt with IoU in [bg, fg), each gt counted once), "called another object" (IoU >= fg
+    with another object's gt), "duplicate" (IoU >= fg with an already-found same-name gt), "on the
+    background" (IoU < bg with every gt box), else "other".
+    Returns {object: {"boxes", "found", "loose box", "called another object", "missed",
+    "missed by size": {bin: n}, "extra": {type: n}}}; found + loose + another + missed = boxes."""
+    cuts = cuts or {}
+    out = {c: _empty_errors() for c in classes}
+    for _, gt, preds in images:
+        dets = {c: [p for p in preds if p[0] == c and p[1] >= cuts.get(c, DEFAULT_CUTOFF)]
+                for c in classes}
+        for c in classes:
+            t, g = out[c], [b for l, b in gt if l == c]
+            others_gt = [b for l, b in gt if l != c]
+            others_det = [b for o in classes if o != c for _, _, b in dets[o]]
+            found, extra = _greedy(dets[c], g, c, -math.inf, fg)
+            t["boxes"] += len(g)
+            t["found"] += len(found)
+            for j, gb in enumerate(g):
+                if j in found:
+                    continue
+                if any(bg <= iou(b, gb) < fg for _, _, b in dets[c]):
+                    t["loose box"] += 1
+                elif any(iou(b, gb) >= fg for b in others_det):
+                    t["called another object"] += 1
+                else:
+                    t["missed"] += 1
+                    t["missed by size"][size_bin(gb)] += 1
+            loose_used = set()
+            for b in extra:
+                loose = [j for j, gb in enumerate(g)
+                         if j not in found and j not in loose_used and bg <= iou(b, gb) < fg]
+                if loose:
+                    loose_used.add(loose[0])
+                    kind = "loose box"
+                elif any(iou(b, gb) >= fg for gb in others_gt):
+                    kind = "called another object"
+                elif any(iou(b, g[j]) >= fg for j in found):
+                    kind = "duplicate"
+                elif all(iou(b, gb) < bg for _, gb in gt):
+                    kind = "on the background"
+                else:
+                    kind = "other"
+                t["extra"][kind] += 1
+    return out
+
+
+def biggest_problem(t):
+    """(type, hint) of the most common mistake for one object's `error_breakdown` row, or None
+    when there are too few boxes or no mistakes. Loose boxes and wrong names are counted once per
+    event (the larger of the missed-box side and the extra-box side)."""
+    if t["boxes"] < ERROR_MIN_BOXES:
+        return None
+    ex = t["extra"]
+    counts = [("missed", t["missed"]),
+              ("loose box", max(t["loose box"], ex["loose box"])),
+              ("on the background", ex["on the background"]),
+              ("called another object", max(t["called another object"], ex["called another object"])),
+              ("duplicate", ex["duplicate"]), ("other", ex["other"])]
+    kind, n = max(counts, key=lambda kn: kn[1])  # first in this order wins a tie
+    if n == 0:
+        return None
+    if kind == "missed" and 2 * t["missed by size"][SIZE_BINS[0][0]] >= t["missed"]:
+        kind = "missed (mostly small/far)"
+    return kind, ERROR_HINTS[kind]
+
+
+def _error_counts(t):
+    small = t["missed by size"][SIZE_BINS[0][0]]
+    text = (f"found {t['found']}, loose box {t['loose box']}, called another object "
+            f"{t['called another object']}, missed {t['missed']}"
+            + (f" ({small} small/far)" if small else ""))
+    extras = [f"{n} {k if k != 'on the background' else 'on background'}"
+              for k, n in t["extra"].items() if n]
+    return text + " | extra: " + (", ".join(extras) if extras else "none")
+
+
+def format_errors(table, title=None, hints=True):
+    """Plain lines for `error_breakdown`: one per object, then (with `hints`) its biggest problem."""
+    lines = [title] if title else []
+    for label, t in table.items():
+        lines.append(f"  {label} ({t['boxes']} boxes): {_error_counts(t)}")
+        if hints:
+            if t["boxes"] < ERROR_MIN_BOXES:
+                lines.append("    biggest problem: (too few boxes to say)")
+            else:
+                bp = biggest_problem(t)
+                lines.append("    biggest problem: " + ("none" if bp is None else f"{bp[0]} -> {bp[1]}"))
+    return "\n".join(lines)
+
+
+def format_errors_side(table_a, table_b, a="A", b="B", title=None):
+    """`compare`: the two models' mistake counts per object, one line each (same photos)."""
+    lines = [title] if title else []
+    for label in table_a:
+        lines.append(f"  {label} ({table_a[label]['boxes']} boxes):")
+        for name, t in ((a, table_a), (b, table_b)):
+            bp = biggest_problem(t[label]) if t[label]["boxes"] >= ERROR_MIN_BOXES else ("too few boxes to say",)
+            lines.append(f"    {name}: {_error_counts(t[label])}"
+                         + (f"  [biggest: {bp[0]}]" if bp else ""))
+    return lines
 
 
 def best_thresholds(model, val_samples, classes=OBJECT_NAMES):
@@ -990,8 +1129,11 @@ def build_report(results, classes=OBJECT_NAMES):
 
 
 def _group_key(sample):
-    """Photos from one video count as one unit; an internet photo is its own unit."""
-    return ("own", sample.group) if sample.source == "own" else ("web", str(sample.path))
+    """Photos from one video count as one unit; an internet photo is its own unit, except that
+    one photographer's photos in the same folder are one unit (task 29q, photographers.json)."""
+    if sample.source == "own":
+        return ("own", sample.group)
+    return ("web", photographer_of(sample) or str(sample.path))
 
 
 def _boot_scores(results, classes, n, seed, paired_with=None):
@@ -1029,12 +1171,28 @@ def bootstrap_ci(results, classes=OBJECT_NAMES, n=1000, seed=0):
     return ci
 
 
-def paired_differences(results_a, results_b, classes=OBJECT_NAMES, n=1000, seed=0):
+def range_percentiles(n_tests=1):
+    """Task 29o: (low, high) percentiles of the paired range when `n_tests` experiments are judged
+    at once (Bonferroni): 2.5/97.5 for one, 0.5/99.5 for five."""
+    n_tests = max(1, int(n_tests))
+    return 2.5 / n_tests, 100 - 2.5 / n_tests
+
+
+def range_level(n_tests=1):
+    """Plain words for the range used, e.g. "99% range, 5 experiments" (task 29o)."""
+    n_tests = max(1, int(n_tests))
+    lo, hi = range_percentiles(n_tests)
+    word = "experiment" if n_tests == 1 else "experiments"
+    return f"{hi - lo:g}% range, {n_tests} {word}"
+
+
+def paired_differences(results_a, results_b, classes=OBJECT_NAMES, n=1000, seed=0, n_tests=1):
     """Paired b - a differences in mAP@0.5 over the SAME samples (same order), overall and per object.
 
     Every object uses the same resampled videos/photos, so the object ranges are comparable.
     Returns {"overall" or object name: (difference, low, high)} with a 95% range, or None
-    for an object with no boxes in these samples.
+    for an object with no boxes in these samples. `n_tests` > 1 (task 29o: several experiments
+    judged at once) widens the range to 100 - 5/n_tests % (Bonferroni).
     """
     import numpy as np
     assert [s.path for s, _, _ in results_a] == [s.path for s, _, _ in results_b], \
@@ -1056,23 +1214,30 @@ def paired_differences(results_a, results_b, classes=OBJECT_NAMES, n=1000, seed=
         if fa is None or fb is None or not draws[name]:
             out[name] = None
             continue
-        lo, hi = (float(x) for x in np.percentile(draws[name], [2.5, 97.5]))
+        lo, hi = (float(x) for x in np.percentile(draws[name], list(range_percentiles(n_tests))))
         out[name] = (fb - fa, lo, hi)
     return out
 
 
-def verdict(lo, hi):
-    return "helped" if lo > 0 else "hurt" if hi < 0 else "no clear difference"
+def verdict(lo, hi, diff=None, noise=None):
+    """"helped" / "hurt" / "no clear difference" from the paired range. Task 29o: with `noise`
+    (the same row's difference between two seeds of the same recipe), "helped" also needs the
+    difference itself to be bigger than that."""
+    v = "helped" if lo > 0 else "hurt" if hi < 0 else "no clear difference"
+    if v == "helped" and noise is not None and diff is not None and diff <= noise:
+        v = (f"no clear difference (within the {100 * noise:.1f}-point gap between two seeds "
+             "of the same recipe)")
+    return v
 
 
-def compare_runs(results_a, results_b, classes=OBJECT_NAMES, n=1000, seed=0):
+def compare_runs(results_a, results_b, classes=OBJECT_NAMES, n=1000, seed=0, n_tests=1):
     """Paired A/B verdict on overall mAP@0.5 for two runs over the SAME test samples (same order).
 
     Returns (difference b - a, (low, high), verdict) where verdict is "helped",
     "hurt" or "no clear difference" (the range of the difference excludes 0 or not).
-    Per-object differences: `paired_differences`.
+    Per-object differences: `paired_differences`. `n_tests`: see `paired_differences`.
     """
-    diff, lo, hi = paired_differences(results_a, results_b, classes, n, seed)["overall"]
+    diff, lo, hi = paired_differences(results_a, results_b, classes, n, seed, n_tests)["overall"]
     return diff, (lo, hi), verdict(lo, hi)
 
 
@@ -1210,61 +1375,221 @@ def hide_decision(val_ab, own_ab=None, stress_ab=None, all_ab=None, hidden_ab=No
                   "and keys did not drop more than 2: turn it on (--hide-p 0.3)")
 
 
+def composite_decision(val_ab, own_ab=None, stress_ab=None, all_ab=None):
+    """Step 6b (pasted objects): turn it on only if validation mAP does not drop (lower end of the
+    paired range above -0.01) AND your footage or the whole test set clearly improves."""
+    if val_ab is None:
+        return False, "no validation boxes to compare on: keep --composite 0"
+    if val_ab[1][0] <= -0.01:
+        return False, "validation mAP may drop: keep --composite 0"
+    gains = [n for n, ab in (("your footage", own_ab), ("all test photos", all_ab))
+             if ab is not None and ab[2] == "helped"]
+    if not gains:
+        return False, "no clear gain on your footage or the whole test set: keep --composite 0"
+    return True, f"validation holds and {' and '.join(gains)} improved: turn it on (--composite 0.3)"
+
+
+def seed_decision(*_):
+    """Task 29o: the seed twin changes nothing; its differences are the noise later experiments
+    must beat."""
+    return False, ("seed twin (same recipe, other random draws): these differences are the noise "
+                   "between two trainings; later experiments only count as helped if they beat them")
+
+
 CHANGES = {"degrade": degrade_decision, "cooldown": cooldown_decision, "balance": balance_decision,
-           "hide": hide_decision}
+           "hide": hide_decision, "composite": composite_decision, "seed": seed_decision}
+
+NOISE_MISSING = "seed noise not measured yet: judged on the range alone"
 
 
-def compare_checkpoints(a_path, b_path, val, test, classes=OBJECT_NAMES, change="degrade"):
+def noise_meta(epochs=None, snapshot=None, baseline_flags=""):
+    """What a seed-noise file / verdict was measured with (task 29o); a different value = re-run.
+    `split_version` (task 29q): another train/test split gives incomparable scores."""
+    return {"epochs": epochs, "snapshot": snapshot, "baseline_flags": baseline_flags or "",
+            "split_version": SPLIT_VERSION}
+
+
+def save_seed_noise(path, diffs, meta):
+    """Save the absolute B - A difference per row (`diffs`: row name -> difference or None)."""
+    import json
+    data = dict(meta, date=str(__import__("datetime").date.today()),
+                noise={k: abs(float(v)) for k, v in diffs.items() if v is not None})
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(data, f, indent=1, sort_keys=True)
+    os.replace(tmp, path)
+    return data
+
+
+def load_seed_noise(path, meta):
+    """{row name: seed difference} if `path` exists and was measured with the same `meta`
+    (epochs, snapshot, baseline flags); otherwise (None, why) with a plain message."""
+    import json
+    if not path or not os.path.exists(path):
+        return None, NOISE_MISSING
+    try:
+        with open(path) as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return None, NOISE_MISSING + " (the file could not be read)"
+    if {k: data.get(k) for k in meta} != meta:
+        return None, NOISE_MISSING + " (the saved one was measured with other settings or photos)"
+    return {k: float(v) for k, v in data.get("noise", {}).items()}, None
+
+
+def _verdict_path(drive_dir, name):
+    return os.path.join(drive_dir, f"{name}_verdict.json")
+
+
+def write_verdict(path, name, flags, lines, meta, turn_on=False):
+    """Save one experiment's compare lines and advice as JSON (task 29o)."""
+    import json
+    data = dict(meta, name=name, flags=flags, date=str(__import__("datetime").date.today()),
+                lines=list(lines), verdict=lines[-1] if lines else "", turn_on=bool(turn_on))
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(data, f, indent=1, sort_keys=True)
+    os.replace(tmp, path)
+    return data
+
+
+def read_verdict(drive_dir, name):
+    import json
+    path = _verdict_path(drive_dir, name)
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def _verdict_matches(v, flags, epochs, snapshot):
+    return (v is not None and v.get("flags") == flags and v.get("epochs") == epochs
+            and v.get("snapshot") == snapshot and v.get("split_version") == SPLIT_VERSION)
+
+
+def pending_experiments(experiments, drive_dir, epochs, snapshot=None, limit=1):
+    """Task 29o: names of the experiments (an ordered list of (name, flags, ...)) that have no saved
+    verdict in `drive_dir` for the same flags, epochs and snapshot, at most `limit` (None = all).
+    Without `drive_dir` every experiment is pending and there is no limit (all in one go, as before)."""
+    if not drive_dir:
+        return [e[0] for e in experiments]
+    todo = [e[0] for e in experiments
+            if not _verdict_matches(read_verdict(drive_dir, e[0]), e[1], epochs, snapshot)]
+    return todo if limit is None else todo[:max(0, int(limit))]
+
+
+def format_saved_verdicts(experiments, drive_dir, epochs, snapshot=None):
+    """Printable lines: every saved verdict (current or out of date) and how many are left."""
+    if not drive_dir:
+        return ["experiments are not saved without Google Drive: they all run in this session"]
+    lines, left = [], 0
+    for e in experiments:
+        v = read_verdict(drive_dir, e[0])
+        if _verdict_matches(v, e[1], epochs, snapshot):
+            lines.append(f"{e[0]} ({v.get('date')}): {v.get('verdict')}")
+        else:
+            left += 1
+            lines.append(f"{e[0]}: not run yet" if v is None else
+                         f"{e[0]}: saved result from {v.get('date')} is out of date (other settings or photo split), runs again")
+    lines.append(f"{left} experiment{'s' if left != 1 else ''} left" if left else "all experiments done")
+    return lines
+
+
+def compare_checkpoints(a_path, b_path, val, test, classes=OBJECT_NAMES, change="degrade",
+                        n_tests=1, seed_noise=None, noise_note=None, diffs_out=None,
+                        decision_out=None):
     """Paired A/B of two saved detectors (A = without the change, B = with it): validation
     mAP, your footage in the test set, and the stress (motion-blur) test; with
-    change="cooldown"/"balance"/"hide" also all test photos, and with "hide" (task 29n) the
-    partly hidden view and per-object rows for both views. The last line is the keep/turn-on advice for
-    that change (`CHANGES`). Returns the printable lines."""
+    change="cooldown"/"balance"/"hide"/"composite" also all test photos, and with "hide" (task 29n)
+    the partly hidden view and per-object rows for both views ("seed", task 29o, shows every row).
+    The last line is the keep/turn-on advice for that change (`CHANGES`). Returns the printable lines.
+
+    Task 29o: `n_tests` widens every range for several experiments judged at once; `seed_noise`
+    ({row name: difference between two seeds}) turns "helped" into "no clear difference" when
+    the gain is not bigger than that row's seed difference; `noise_note` is printed as given
+    (e.g. "seed noise not measured yet"); `diffs_out` (a dict) is filled with every row's
+    difference, for saving as the seed noise; `decision_out` (a list) gets the advice's
+    turn-on True/False appended."""
     a, _ = load_detector(a_path)
     b, _ = load_detector(b_path)
+    noise = seed_noise or {}
+    record = diffs_out if diffs_out is not None else {}
+
+    def judged(name, r):
+        if r is None:
+            return None
+        record[name] = r[0]
+        return r[0], r[1], verdict(r[1][0], r[1][1], r[0], noise.get(name))
+
+    cache = {}
+
+    def pred(which, samples, **kw):  # each (model, photos, view) is predicted once
+        key = (which, id(samples), tuple(sorted(kw.items())))
+        if key not in cache:
+            cache[key] = predict_samples(a if which == "a" else b, samples, **kw)
+        return cache[key]
 
     def ab(samples, **kw):
         if not samples:
             return None
-        ra, rb = predict_samples(a, samples, **kw), predict_samples(b, samples, **kw)
+        ra, rb = pred("a", samples, **kw), pred("b", samples, **kw)
         try:
-            return compare_runs(ra, rb, classes)
+            return compare_runs(ra, rb, classes, n_tests=n_tests)
         except (TypeError, ValueError):  # no boxes to score
             return None
     own = [x for x in test if x.source == "own"]
     rows = (("validation", ab(val)), ("your footage (test)", ab(own)),
             ("stress test (motion blur)", ab(test, stress=True)))
-    if change in ("cooldown", "balance", "hide"):
+    if change in ("cooldown", "balance", "hide", "composite", "seed"):
         rows += (("all test photos", ab(test)),)
-    if change == "hide":  # task 29n
+    if change in ("hide", "seed"):  # task 29n
         rows += (("partly hidden (test)", ab(test, hidden=True)),)
+    rows = tuple((name, judged(name, r)) for name, r in rows)
     lines = [f"B ({b_path}) minus A ({a_path}), mAP@0.5 points:"]
+    if n_tests > 1:
+        lines.append(f"  ({range_level(n_tests)})")
+    if noise_note:
+        lines.append(f"  ({noise_note})")
     for name, r in rows:
         lines.append(f"  {name:<28}" + ("no boxes" if r is None else
                      f"{100 * r[0]:+.1f}  (range {100 * r[1][0]:+.1f} to {100 * r[1][1]:+.1f}: {r[2]})"))
     args = [r for _, r in rows]
-    if change == "balance":  # task 29m: judged per object on all test photos
-        per = paired_differences(predict_samples(a, test), predict_samples(b, test), classes) if test else {}
-        lines.append("  per object (all test photos):")
+
+    def per_object(title, table):
+        lines.append(f"  {title}:")
         for name in classes:
-            d = per.get(name)
+            d = table.get(name)
+            key = f"{title}: {name}"
+            if d is not None:
+                record[key] = d[0]
             lines.append(f"    {name:<26}" + ("no boxes" if d is None else
                          f"{100 * d[0]:+.1f}  (range {100 * d[1]:+.1f} to {100 * d[2]:+.1f}: "
-                         f"{verdict(d[1], d[2])})"))
+                         f"{verdict(d[1], d[2], d[0], noise.get(key))})"))
+
+    def table(**kw):
+        return (paired_differences(pred("a", test, **kw), pred("b", test, **kw),
+                                   classes, n_tests=n_tests) if test else {})
+    if change == "balance":  # task 29m: judged per object on all test photos
+        per = table()
+        per_object("per object (all test photos)", per)
         args.append(per)
-    if change == "hide":  # task 29n: keys on the normal photos, and every object partly hidden
-        per = paired_differences(predict_samples(a, test), predict_samples(b, test), classes) if test else {}
-        per_h = (paired_differences(predict_samples(a, test, hidden=True),
-                                    predict_samples(b, test, hidden=True), classes) if test else {})
-        for title, table in (("per object (all test photos)", per), ("per object (partly hidden)", per_h)):
-            lines.append(f"  {title}:")
-            for name in classes:
-                d = table.get(name)
-                lines.append(f"    {name:<26}" + ("no boxes" if d is None else
-                             f"{100 * d[0]:+.1f}  (range {100 * d[1]:+.1f} to {100 * d[2]:+.1f}: "
-                             f"{verdict(d[1], d[2])})"))
+    if change in ("hide", "seed"):  # task 29n: keys on the normal photos, and every object partly hidden
+        per, per_h = table(), table(hidden=True)
+        per_object("per object (all test photos)", per)
+        per_object("per object (partly hidden)", per_h)
         args += [per, per_h]
-    lines.append(CHANGES[change](*args)[1])
+    if test:  # task 29r: what kind of mistakes each model makes (report only)
+        lines += format_errors_side(
+            error_breakdown(pred("a", test), classes, getattr(a, "thresholds", {})),
+            error_breakdown(pred("b", test), classes, getattr(b, "thresholds", {})),
+            title="  what kind of mistakes (all test photos, each model at its own cut-offs):")
+    turn_on, advice = CHANGES[change](*args)
+    if decision_out is not None:
+        decision_out.append(turn_on)
+    lines.append(advice)
     return lines
 
 
@@ -1311,6 +1636,9 @@ def main(argv=None):
                    help="extra processes that load photos (0 = none)")
     t.add_argument("--gold-dir", default=None,
                    help="where the frozen gold set lives (Drive copy); default: --root")
+    t.add_argument("--seed", type=int, default=0,
+                   help="random draws during training only; the train/validation split never "
+                        "changes (task 29o seed twin: --seed 1)")
     t.add_argument("--max-batches", type=int, default=None)
     t.add_argument("--no-pretrained", action="store_true")
     t.add_argument("--out", default="detector.pt")
@@ -1329,7 +1657,21 @@ def main(argv=None):
     c.add_argument("--val-frac", type=float, default=0.15, help="same as used in train")
     c.add_argument("--change", choices=sorted(CHANGES), default="degrade",
                    help="which change B has, for the keep/turn-on advice in the last line "
-                        "(balance = task 29m --rfs-thresh/--paste-balance, hide = task 29n --hide-p)")
+                        "(balance = task 29m --rfs-thresh/--paste-balance, hide = task 29n --hide-p, "
+                        "composite = --composite, seed = task 29o seed twin)")
+    c.add_argument("--n-tests", type=int, default=1,
+                   help="how many experiments are judged at once; widens every range (Bonferroni, task 29o)")
+    c.add_argument("--save-noise", default=None, metavar="FILE",
+                   help="seed twin: save each row's difference here as the seed noise (task 29o)")
+    c.add_argument("--seed-noise", default=None, metavar="FILE",
+                   help="only call a row 'helped' if it also beats that row's saved seed difference")
+    c.add_argument("--verdict-out", default=None, metavar="FILE",
+                   help="save the lines and advice as JSON (task 29o, Drive experiments folder)")
+    c.add_argument("--experiment", default=None, help="experiment name for --verdict-out")
+    c.add_argument("--flags", default="", help="the experiment's extra train flags, for --verdict-out")
+    c.add_argument("--epochs", type=int, default=None, help="EPOCHS both models used")
+    c.add_argument("--snapshot", default=None, help="training-photo snapshot id (task 29d), if any")
+    c.add_argument("--baseline-flags", default="", help="train flags of model A (normally none)")
     a = p.parse_args(argv)
     samples, pending = scan_detection(a.root)
     from .gold import default_gold_dir, gold_samples, load_gold, remove_gold, verify_gold
@@ -1342,7 +1684,21 @@ def main(argv=None):
     negs_train, negs_test = split_detection(scan_negatives(a.root))
     if a.cmd == "compare":
         val = split_detection(train, a.val_frac, scenes=scenes)[1] if a.val_frac > 0 else []
-        print("\n".join(compare_checkpoints(a.a, a.b, val, test, change=a.change)))
+        meta = noise_meta(a.epochs, a.snapshot, a.baseline_flags)
+        noise, note = (load_seed_noise(a.seed_noise, meta) if a.seed_noise and a.change != "seed"
+                       else (None, None))
+        diffs, decision = {}, []
+        lines = compare_checkpoints(a.a, a.b, val, test, change=a.change, n_tests=a.n_tests,
+                                    seed_noise=noise, noise_note=note, diffs_out=diffs,
+                                    decision_out=decision)
+        print("\n".join(lines))
+        if a.save_noise:
+            save_seed_noise(a.save_noise, diffs, meta)
+            print(f"saved the seed noise ({len(diffs)} rows) to {a.save_noise}")
+        if a.verdict_out:
+            write_verdict(a.verdict_out, a.experiment or a.change, a.flags, lines, meta,
+                          decision[0] if decision else False)
+            print(f"saved the result to {a.verdict_out}")
         return
     if a.cmd == "train":
         fit, val = (split_detection(train, a.val_frac, scenes=scenes) if a.val_frac > 0
@@ -1358,7 +1714,7 @@ def main(argv=None):
                                      workers=a.workers, gold=gold, keep_resume=True,
                                      degrade_p=a.degrade_p, cooldown_epochs=a.cooldown_epochs,
                                      rfs_thresh=a.rfs_thresh, paste_balance=a.paste_balance,
-                                     hide_p=a.hide_p)
+                                     hide_p=a.hide_p, seed=a.seed)
         cuts = best_thresholds(model, val) if val else {}
         if cuts:
             print(format_cutoffs(cutoff_table(predict_samples(model, val, 0.05), cuts=cuts)))
@@ -1373,6 +1729,10 @@ def main(argv=None):
         saved = getattr(model, "thresholds", {})
         alarms = false_alarms_per_photo(model, negs_test)
         n_scenes = len({scenes[x.group] for x in test if x.source == "own"}) or None
+        print(f"split version {SPLIT_VERSION} (scores from another split version are not comparable)")
+        together = photographer_summary(samples)
+        if together:
+            print(together)
         print(format_report(build_report(results, classes), bootstrap_ci(results, classes),
                             alarms, n_scenes))
         print(format_stress(results if not a.tta else None, predict_samples(model, test, stress=True),
@@ -1382,6 +1742,8 @@ def main(argv=None):
         if saved:
             print(format_cutoffs(cutoff_table(results, classes, cuts=saved)) +
                   "\n(precision/recall on the test set at those cut-offs)")
+        print(format_errors(error_breakdown(results, classes, cuts=saved),
+                            "\nwhat kind of mistakes (test set, at each object's cut-off):"))
         if a.tta:
             plain = predict_samples(model, test)
             print(f"\nwithout --tta {a.tta}:")
@@ -1392,6 +1754,8 @@ def main(argv=None):
             gres = predict_samples(model, gold_samples(gold, gold_dir), tta=a.tta)
             print(f"\nGOLD SET (frozen {gold['created']}, {len(gres)} images, never trained on):")
             print(format_report(build_report(gres, classes), bootstrap_ci(gres, classes)))
+            print(format_errors(error_breakdown(gres, classes, cuts=saved),
+                                "what kind of mistakes (gold set):"))
         print(f"\n(distance photos, used in task 21: {len(load_distance_photos(a.root))})")
 
 
