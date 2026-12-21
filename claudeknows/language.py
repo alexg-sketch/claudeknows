@@ -6,7 +6,9 @@ those names as text, with a little context (how often the thing was seen, where
 in the photo, what else was in the same walk, what Alex has already named), and:
 
 1. picks the most likely name, ONLY from the guesser's list (so it cannot
-   invent a thing that is not on the list), with one line of why;
+   invent a thing that is not on the list), with one line of why. By default
+   (CHOOSE = False, Alex's choice after Qwen was right less often than the
+   guesser) this pick is only recorded, and the guesser's first name stays first;
 2. writes a short, friendly yes/no question for the quiz.
 
 If Qwen's reply cannot be read, or names something not on the list, the
@@ -30,6 +32,8 @@ CANDIDATES = 5          # how many of the guesser's names Qwen chooses from
 NEARBY = 10             # at most this many other things from the same walk are mentioned
 MAX_QUESTION = 160      # characters; a longer question falls back to the usual wording
 BATCH = 8
+CHOOSE = False          # False (Alex, 2026-12-21): the guesser's first name stays first; Qwen only words the
+                        # question. Its own pick is still recorded under "picks" for the comparison.
 
 SYSTEM = (
     "You help a home robot learn the names of things in its owner's home. "
@@ -88,6 +92,38 @@ def messages(item):
     return [{"role": "system", "content": SYSTEM}, {"role": "user", "content": "\n".join(lines)}]
 
 
+WORDING = (
+    "You help a home robot learn the names of things in its owner's home. You cannot see the photo. "
+    "Write one short, friendly yes/no question for the owner, under 20 words, asking whether the thing is "
+    "the name you are given. You may mention a helpful detail from the context. "
+    'Reply with JSON only, like {"question": "Is this a mug on your desk?"}'
+)
+
+
+def wording_messages(item, name):
+    """Chat messages asking only for the question's wording, about `name`."""
+    lines = [f"The thing is probably: {name}.", f"Seen in {item['seen_in']} photo(s) of one walk around the home."]
+    if item["where"]:
+        lines.append(f"Where it was: {item['where']}.")
+    if item["nearby"]:
+        lines.append("Other things seen on the same walk: " + ", ".join(item["nearby"]) + ".")
+    lines.append("Reply with JSON only.")
+    return [{"role": "system", "content": WORDING}, {"role": "user", "content": "\n".join(lines)}]
+
+
+def parse_wording(text, name):
+    """A usable question about `name` from a wording reply, else the usual wording."""
+    m = re.search(r"\{.*\}", text or "", re.S)
+    try:
+        data = json.loads(m.group(0)) if m else {}
+    except json.JSONDecodeError:
+        data = {}
+    question = " ".join(str(data.get("question", "")).split()) if isinstance(data, dict) else ""
+    if not question.endswith("?") or len(question) > MAX_QUESTION or name.lower() not in question.lower():
+        return f"Is this a {name}?"
+    return question
+
+
 def parse_reply(text, candidates):
     """Qwen's reply -> {"best", "why", "question"}, or None if it cannot be used.
     `best` must be one of the candidate names; a bad question falls back to the usual wording."""
@@ -113,10 +149,15 @@ def parse_reply(text, candidates):
     return {"best": match, "why": why, "question": question}
 
 
-def ask(chats, items, main=None, log=print):
+def ask(chats, items, main=None, log=print, choose=None):
     """Run every model in `chats` ({label: chat}) on every item. `chat(list of message lists)` returns
     one reply text per list. Returns one dict per item: {"best", "why", "question", "picks": {label: name}}
-    from the `main` model (first label if None), or None where the main model gave nothing usable."""
+    from the `main` model (first label if None), or None where the main model gave nothing usable.
+
+    choose=False (the default, CHOOSE): every model's pick is only recorded; "best" is always the guesser's
+    first name, and where the main model picked something else it is asked once more, only to word the
+    question about the guesser's name."""
+    choose = CHOOSE if choose is None else choose
     if not items or not chats:
         return [None] * len(items)
     main = main or next(iter(chats))
@@ -141,10 +182,34 @@ def ask(chats, items, main=None, log=print):
                     out[start + k] = got
         if bad:
             log(f"Qwen ({label}): {bad} of {len(items)} replies could not be used; those keep the plain guess.")
+    if not choose:
+        out = _word_plain(chats[main], items, out, log)
     for o, p in zip(out, picks):
         if o is not None:
             o["picks"] = p
     return [o if o is not None else ({"picks": p} if p else None) for o, p in zip(out, picks)]
+
+
+def _word_plain(chat, items, out, log):
+    """Keep the guesser's first name: reuse the main model's question where it picked that name, else ask
+    the main model only for the wording."""
+    redo = []
+    for i, (it, o) in enumerate(zip(items, out)):
+        plain = it["candidates"][0][0]
+        if o is not None and o["best"] == plain:
+            continue
+        out[i] = {"best": plain, "why": "", "question": f"Is this a {plain}?"}
+        redo.append(i)
+    for start in range(0, len(redo), BATCH):
+        part = redo[start:start + BATCH]
+        try:
+            replies = chat([wording_messages(items[i], out[i]["best"]) for i in part])
+        except Exception as e:
+            log(f"Qwen wording failed: {e}")
+            continue
+        for i, reply in zip(part, replies):
+            out[i]["question"] = parse_wording(reply, out[i]["best"])
+    return out
 
 
 def short_label(model_name):

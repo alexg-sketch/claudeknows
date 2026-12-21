@@ -49,12 +49,35 @@ def test_ask_compares_models_and_survives_failures():
         raise RuntimeError("out of memory")
 
     items = [{"candidates": CANDS, "seen_in": 1, "where": "", "nearby": [], "known": []}] * 3
-    out = language.ask({"mine": good, "orig": broken}, items, log=lambda *_: None)
+    out = language.ask({"mine": good, "orig": broken}, items, log=lambda *_: None, choose=True)
     assert [o["best"] for o in out] == ["water bottle"] * 3
     assert out[0]["picks"] == {"mine": "water bottle"}
     # main model gives nothing usable, the other one still records its pick
-    out = language.ask({"mine": broken, "orig": good}, items, main="mine", log=lambda *_: None)
+    out = language.ask({"mine": broken, "orig": good}, items, main="mine", log=lambda *_: None, choose=True)
     assert out[0] == {"picks": {"orig": "water bottle"}}
+
+
+def test_wording_only_keeps_guessers_name_and_records_qwen_pick():
+    calls = []
+
+    def model(convs):
+        calls.append(convs)
+        if "Possible names" in convs[0][1]["content"]:  # the pick prompt
+            return ['{"best": "water bottle", "why": "x", "question": "Is this a water bottle?"}'] * len(convs)
+        return ['{"question": "Is this the thermos on your desk?"}'] * len(convs)  # the wording prompt
+
+    items = [{"candidates": CANDS, "seen_in": 1, "where": "", "nearby": ["desk"], "known": []}] * 2
+    out = language.ask({"mine": model}, items, log=lambda *_: None)
+    assert [o["best"] for o in out] == ["thermos", "thermos"]
+    assert out[0]["question"] == "Is this the thermos on your desk?" and out[0]["why"] == ""
+    assert out[0]["picks"] == {"mine": "water bottle"} and len(calls) == 2
+    # a wording reply about the wrong thing falls back to the usual wording
+    assert language.parse_wording('{"question": "Is this a vase?"}', "thermos") == "Is this a thermos?"
+    # when Qwen already picked the guesser's name, its question is used with no second call
+    calls.clear()
+    agree = lambda convs: ['{"best": "thermos", "why": "y", "question": "Your thermos?"}'] * len(convs)
+    out = language.ask({"mine": agree}, items, log=lambda *_: None)
+    assert out[0]["best"] == "thermos" and out[0]["question"] == "Your thermos?" and out[0]["why"] == "y"
 
 
 def _objects(tmp_path):
