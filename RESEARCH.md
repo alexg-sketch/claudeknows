@@ -3,6 +3,72 @@
 Daily notes from the research advisor. The dev routine reads the roadmap tasks tagged
 `[research YYYY-MM-DD]`; this file holds the reasoning and sources behind them.
 
+## 2026-12-22
+
+**Summary.** No pull requests are open: everything up to #101 is in `main`, so I started from `main`. Tasks 29s and 37-45 still wait
+for the dev routine. Two things changed since 12-20. (1) **#101 made task 45 partly out of date.** After the first answers (guesser
+right 9 of 19, Qwen 6 of 18) Alex chose to keep the guesser's name first and let Qwen only write the question, so I **simplified
+task 45**. (2) Those answers are the first real measurement of the **guesser**, and it is right about half the time, so today I
+looked at how it names things. Two concrete weak spots in our own code: names Alex types are never added to the list it guesses
+from, and the "closest internet photos" vote hardly cares how close a photo is. **New task 46** fixes the first and measures the second on the
+answers Alex has already given. The searches found no new permissively licensed detector or metric depth model.
+
+### Recommendations
+
+**1. Better names from the guesser, measured on Alex's answers (new task 46).**
+- What: (a) add the names in the object memory to the guesser's name list. (b) An optional `sharpness` for `library.photo_match`, off by
+  default. (c) A replay report that re-runs the guesser on the fingerprints Alex has already named: first name right, right name in
+  the first 3, and true name not in the list at all, for today's setting and the sharper ones.
+- Why here: `photo_match` adds up raw similarities of the 10 nearest photos. Similarities sit close together, so ten so-so photos
+  beat two excellent ones. I ran the real function on made-up numbers: two "mug" photos at 0.90 and 0.88 got 27.1%, three "vase"
+  photos at about 0.61 got 27.9%, so it said vase. With the exponential weight at sharpness 10, mug gets 82%. It also means the photo side
+  gives small, flat percentages, so in the 50/50 mix a confident name match nearly always wins. Tip-Adapter (ECCV 2022) uses this
+  weight, `exp(-beta * (1 - similarity))`, to mix labelled photos with name matching, with no training.
+- Expected gain: unknown until the replay runs; that is why (b) is off by default. For scale: Tip-Adapter gained 1.7 points on ImageNet with 16
+  photos per class (60.3% to 62.0%). The "not in the list" count may matter more: no setting can fix a missing name.
+- Effort: ~80 lines + tests, no new dependency. Risk: low; only the longer name list changes what Alex sees. Licence: own code from a
+  published formula. Do not copy the Tip-Adapter repo; I could not confirm its licence.
+- How: see task 46. The replay must use the list **without** Alex's typed names, otherwise it is given the answers.
+
+**2. Simpler task 45 (refinement of an unchecked task).**
+- Asking every model twice made sense when Qwen's pick reached the quiz. Now it is only recorded, so the order check runs only if
+  Qwen is allowed to choose again. The planned `shown` field is dropped, because `guesses[0]` in the answers log already holds it.
+- The paired report stays, because 9/19 against 6/18 is too little to conclude that Qwen is worse. If the two disagreed only 3 times
+  and the guesser won all 3, chance alone would do that 1 time in 4 (exact sign test, p = 0.25); with more disagreements it is even
+  less clear. Keeping the simpler setup is still the sensible default. The totals also differ (19 and 18): `pick_accuracy` leaves out
+  questions where a model gave no usable pick, so the new report counts those.
+
+### Considered but not recommended
+- **More prompt wordings averaged together for the names:** no evidence found that it helps SigLIP on home objects; the replay
+  report can test it later.
+- **Padding crops to a square instead of squashing them (SigLIP's default is to squash):** could help long thin objects, but I found no
+  measurement, and it would change every stored fingerprint, so memory and library would need rebuilding.
+- **DualMem (May 2026, SigLIP memory for telling unknown objects apart):** close to our object memory, but it needs a labelled
+  calibration set we do not have. Task 39's margin rule is the simpler first step.
+- **Accepting near-synonyms ("cup" for "mug") as right:** papers agree exact matching is too strict, but softer scoring can also
+  mislead. Showing "right name in the first 3" is the simple version.
+- **New detectors / depth models:** RF-DETR Nano-Large and D-FINE stay the Apache-2.0 options (RF-DETR XL/2XL have their own licence); Apple
+  Depth Pro 2 is research-only.
+
+### For Alex to decide
+- **Move task 46 up the list?** It is last, behind ten others. If better morning-quiz guesses matter most to you now, tell the dev
+  routine to do it next.
+- Still open from earlier: SigLIP 2 for naming (12-13; task 46's report would give a fair way to test it); a newer Qwen in the
+  comparison (12-20); stricter promotion rule after task 44 (12-19).
+
+### Sources
+- Repo (`main` at 9f6d91b): `claudeknows/library.py` (`photo_match`, `combine`), `claudeknows/discover.py` (`vocabulary`,
+  `guess_names`), `claudeknows/daily.py` (`pick_accuracy`, `answer`), `claudeknows/language.py` (`CHOOSE`, `ask`), commit ab4eccc.
+- arXiv could not be opened from this session; paper details below come from search listings, not from reading the full papers.
+- Tip-Adapter (ECCV 2022): https://arxiv.org/abs/2207.09519 ; https://github.com/gaopengcuhk/Tip-Adapter
+- DualMem (2026): https://arxiv.org/abs/2605.23634
+- SigLIP on photos from real homes (Dollar Street, about 50-52% wrong with names only, so half right is not unusual; different
+  photos and names from ours): https://openaccess.thecvf.com/content/CVPR2026F/supplemental/Wang_Scaling_Pre-training_to_CVPRF_2026_supplemental.pdf
+- SigLIP squash preprocessing: https://mintlify.com/mlfoundations/open_clip/usage/image-preprocessing
+- Exact matching is too strict for open-ended names: https://arxiv.org/html/2504.05457v1
+- Detectors: https://rfdetr.roboflow.com/latest/ ; https://blog.jetbrains.com/pycharm/2026/07/best-object-detection-models-for-machine-learning-in-2026/
+- Depth: https://huggingface.co/apple/DepthPro2-S ; https://huggingface.co/depth-anything/Depth-Anything-V2-Small
+
 ## 2026-12-20
 
 **Summary.** Eight pull requests are open. The newest, #97 (research 12-19), already contains #96 and the earlier ones; main also
