@@ -3,6 +3,74 @@
 Daily notes from the research advisor. The dev routine reads the roadmap tasks tagged
 `[research YYYY-MM-DD]`; this file holds the reasoning and sources behind them.
 
+## 2026-12-23
+
+**Summary.** One pull request is open, #102 (research 12-22), so I started from it. Tasks 29s and 37-46 still wait for the dev routine.
+Several papers from the last two months look at why "metres from one photo" goes wrong, and agree it is mostly **scale**: the shape
+is right but everything is too near or too far, because the model does not know the camera's lens. That made me re-check how
+`distance.py` uses the lens information, and I found **two faults in our own code by running it**: (1) the distance check throws the
+lens information away on import, so it has never been able to score the object-size estimate or the blend; (2) for an iPhone HEIC
+photo taken upright the size estimate comes out 25% too short. **New task 47** fixes both and measures, without switching it on, a
+lens correction for the depth model. No new permissively licensed detector or small metric depth model was found.
+
+### Recommendations
+
+**1. Use the camera's lens information correctly (new task 47).**
+- Fault 1, measured: `import_distance` re-saves each tape-measured photo through `objects._open_photo`, which drops the EXIF data.
+  I imported a JPG and a HEIC that both carried a 26 mm lens tag; `open_photo` on the imported copies gave `focal = None` for both.
+  So `distance check` scores only the depth model. The "object-size estimate" and "best blend" lines (tasks 21, 23l) can never
+  appear, and `BLEND_W` can never be chosen from Alex's photos. The upload cells are not affected: they open the original file.
+- Fault 2, measured: `focal_px_from_exif` uses `image.size[0]` as the long side. That holds for a JPG that is stored sideways with a
+  "turn me" tag, but `pillow-heif` turns HEIC photos upright while opening, so `size[0]` is then the short side. Same 4032x3024
+  picture, 26 mm: focal 2912 px as JPG, **2184 px as upright HEIC**. A JPG saved already upright has the same problem. In the
+  default 50/50 blend the shown metres are then about 13% too short. The test file was made with `pillow-heif` 1.9.0 (rotation
+  marker in the file plus EXIF orientation 6), not taken with a real iPhone.
+- Smaller point: "35 mm equivalent" is normally defined on the **diagonal** (43.27 mm; CIPA DCG-001), not the 36 mm width. For a 4:3
+  phone photo the current formula is 4% low. `f35 / 43.27 * hypot(w, h)` fixes this and fault 2 together, because the diagonal is
+  the same whichever way up the photo is. The EXIF standard itself does not say which definition a phone must use.
+- Lens correction for the depth model (report only): "Zoom In, Scale Out" (Nov 2026) finds Depth Anything V2 reads a zoomed photo
+  almost entirely as "moved closer" (0.95 on a scale where 1 is entirely). So its metres should be multiplied by
+  (real lens) / (lens it was trained with). The indoor model was trained on Hypersim, focal 886.81 px for 1024x768, or 1.155 x the
+  short side. By that arithmetic a 26 mm phone photo needs x0.87, 24 mm x0.80, and a 2x zoom x1.74.
+- Why only a report: this correction is **my inference** from those papers, not a published result for this model. "Zoom Breaks Metric
+  Depth" (Dec 2026) says geometric corrections are not a general fix and that this indoor model is already off without zoom.
+  Alex's tape-measured photos can settle it.
+- Expected gain: a distance check that finally tests all of the estimates; about 13% (upright HEIC) and 2% (other phone photos) of bias removed
+  from the shown metres. Near/far order does not change. Effort: ~60 lines + tests, no new dependency. Risk: low. Licence: own code;
+  Depth Anything V2 Small stays (Apache-2.0).
+- How: see task 47. The lens value goes in `distances.json`, not in the image file, so saved photos and gold-set hashes stay the same.
+
+### Considered but not recommended
+- **Depth Anything 3 Metric-Large (Apache-2.0):** most accurate single-photo model in an October 2026 Jetson benchmark, but 0.35B
+  parameters and Alex chose V2 Small. Fix our own scale first.
+- **Training-free open-world detection (CAVE, NeurIPS 2026):** detects unknown things and learns new ones without training, close to
+  our discovery idea. I found no public code or licence, and could not read the results.
+- **Correcting digital zoom from EXIF:** phones disagree. Pixels are reported to store the unzoomed lens, iPhones may store the zoomed
+  one. Task 47 only counts zoomed photos.
+- **YOLO27 / YOLO27-Depth:** no weights or licence announced in what I found. **RF-DETR 1.13 (4 Dec):** Nano-Large stay Apache-2.0; no reason to change
+  Alex's detector.
+
+### For Alex to decide
+- **Do task 47 sooner?** It is last in the list, behind eleven others, but it is about your main priority (how far away) and is
+  small. If you agree, tell the dev routine to do it next. (The 12-22 question about task 46 is the same kind of choice.)
+- Still open from earlier: SigLIP 2 for naming (12-13); a newer Qwen in the comparison (12-20); stricter promotion rule after task 44 (12-19).
+
+### Sources
+- Repo (branch of #102): `claudeknows/distance.py` (`open_photo`, `focal_px_from_exif`, `check_distances`),
+  `claudeknows/detection_data.py` (`import_distance`), `claudeknows/objects.py` (`_open_photo`).
+- arXiv could not be opened from this session; paper details come from search listings, not from reading the full papers.
+- What the Averages Hide (Nov 2026; after a scale correction 98.3% of images no longer fail): https://arxiv.org/abs/2611.20518
+- Zoom In, Scale Out (Nov 2026): https://arxiv.org/abs/2611.17903
+- Zoom Breaks Metric Depth (Dec 2026; 7-32% of 5,000 phone photos zoomed): https://arxiv.org/abs/2612.32398
+- Jetson depth benchmark (Oct 2026): https://arxiv.org/abs/2610.27199
+- Hypersim camera values in the Depth Anything V2 training code:
+  https://github.com/DepthAnything/Depth-Anything-V2/blob/main/metric_depth/dataset/hypersim.py
+- 35 mm equivalent and CIPA DCG-001: https://en.wikipedia.org/wiki/35_mm_equivalent_focal_length ; EXIF gives no directive:
+  https://exiftool.org/forum/index.php?msg=72512
+- pillow-heif orientation: https://pillow-heif.readthedocs.io/en/latest/workaround-orientation.html
+- CAVE: https://neurips.cc/virtual/2026/poster/153266 ; YOLO27: https://roboflow.com/blog/what-is-yolo27 ;
+  RF-DETR: https://roboflow.com/blog/computer-vision-python-packages
+
 ## 2026-12-22
 
 **Summary.** No pull requests are open: everything up to #101 is in `main`, so I started from `main`. Tasks 29s and 37-45 still wait
