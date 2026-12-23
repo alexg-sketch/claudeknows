@@ -139,6 +139,7 @@ class FakeBuild:
                 (root / "web" / obj).mkdir(parents=True, exist_ok=True)
                 (root / "web" / obj / f"{obj}1.jpg").write_bytes(obj.encode() * 50)
                 (root / "web" / obj / "boxes.json").write_text('{"x": 1}')
+            (root / "web" / "ignore_boxes.json").write_text("{}")  # task 29s
 
     def steps(self):
         return [" ".join(c[2:4]) for c in self.cmds]
