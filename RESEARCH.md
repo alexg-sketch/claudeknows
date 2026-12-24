@@ -3,6 +3,78 @@
 Daily notes from the research advisor. The dev routine reads the roadmap tasks tagged
 `[research YYYY-MM-DD]`; this file holds the reasoning and sources behind them.
 
+## 2026-12-24
+
+**Summary.** Three pull requests are open. The newest, #104 (dev 12-23, task 29s), already contains #103 and #102, so I started from
+it. Tasks 37-47 still wait for the dev routine, so today is **one small task (48)** about the main priority, "how far away". I
+looked at what happens to the metres when an object is **cut off by the edge of the photo**, ran our own code on made-up
+examples, and found the size estimate then says "too far", and can also spoil the metres of the *other* objects in the same photo.
+Two things to know, no change made: **Sparrow**, a very small new Apache-2.0 detector that could suit the Raspberry Pi, and an
+**unclear licence** on the exact depth model that gives us metres.
+
+### Recommendations
+
+**1. Do not use the size estimate for objects cut off by the photo's edge (new task 48).**
+- What: when a detected box touches the edge of the photo, skip the "known real size" estimate for that object, use the depth model
+  alone, and leave the object out of the per-photo scale correction.
+- Why here: `size_prior_metres` assumes the box shows the whole object. If only half of a bottle is in the photo, the box is half as
+  long and the estimate doubles. Training clips boxes at the edge (`ClampBoundingBoxes`), so the detector learns to box only the visible
+  part. Alex asked for objects "at the edge of the frame", and tasks 21 and 23l did not cover this case.
+- Measured with the real `estimate_distances`, a fake depth model that is exactly right, and everything at 1.0 m:
+
+  | Photo | Shown today | With the rule |
+  | --- | --- | --- |
+  | bottle 40% cut off | 1.29 m | 1.0 m |
+  | bottle 50% cut off | 1.41 m | 1.0 m |
+  | bottle and shoe both 50% cut off, plus whole keys | bottle 2.0, shoe 2.0, keys 1.41 m | all 1.0 m |
+  | bottle 50% cut off, plus whole shoe and keys | bottle 1.73, shoe 1.22, keys 1.22 m | all 1.0 m |
+
+  The last two rows are the worse fault: with 2+ sized objects in a photo the code computes one scale from them and applies it to
+  everything, so a cut-off bottle also moves the whole shoe and the keys. In the last row the shoe is even marked "ok".
+- Expected gain: removes an error of up to about 2x on objects at the edge. Only photos with lens information are affected (phone
+  photos; video frames have no size estimate). Near/far order does not change. How often it happens in Alex's photos is unknown.
+- Limits: these numbers show the arithmetic, not real-photo accuracy, because the fake depth model is perfect. The 1% edge margin is my choice, not a published
+  value. A whole object that just touches the edge loses a good size estimate and falls back to the depth model.
+- Evidence outside our code: a pinhole-distance project (mono-nav-perception) states accuracy drops when objects are "cut off at the
+  frame border", without a fix. I found no paper that tests this exact rule; it follows from the geometry.
+- Effort: ~25 lines + tests, no new dependency. Risk: low. Licence: own code.
+- How: see task 48. It touches the same functions as task 47, so it is easiest to do straight after it.
+
+### Considered but not recommended
+- **Sparrow (Solenvo, 1.x, Apache-2.0 code and weights):** 2.72M parameters, box AP 40.4 on COCO by its own tests, about level with
+  YOLO26n but without the AGPL licence. It also draws outlines (masks), fine-tunes on custom data and exports to ONNX. Very interesting
+  for the Pi, but it is new, all numbers are the authors' own, I found no Raspberry Pi timing, and changing detector is Alex's choice.
+- **Using the size estimate as a "no farther than" limit** (a cut-off, half-hidden or foreshortened object only ever looks smaller, so the
+  estimate errs to the far side): sound idea, also for shoes pointing at the camera, but real sizes vary. Wait for tape-measured results
+  after task 47.
+- **Learned per-object distance networks (Masked Object Modeling / DistFormer; MonoPRIO, 2026):** made for driving data and need many
+  measured distances to train. We have a handful, for testing only.
+- **easydetect 0.8.4 (3 Dec 2026, Apache-2.0):** update of the D-FINE-style wrapper noted on 12-14; no reason to change detector.
+- **Depth:** no new small, permissively licensed metric model found. Depth Anything 3's metric model is still Large only.
+
+### For Alex to decide
+- **Licence of the metres model, before any commercial use.** The Depth Anything V2 README puts "Depth-Anything-V2-Small" under
+  Apache-2.0, but does not mention the separate metric (metres) versions. One developer who reviewed their Hugging Face pages reports
+  that they state no licence, except Outdoor-Large. That differs from the 10-16 entry, which said "labelled Apache-2.0". I could not
+  open Hugging Face to check. The model was also trained on Hypersim, whose data licence is CC BY-SA 3.0. Nothing needs to change while
+  this is a personal project. Before selling anything, ask the authors to confirm. The near/far model is clearly Apache-2.0.
+- **Sparrow as the Pi detector, later?** If task 43 shows the current model is too slow or inaccurate on the Pi, a side-by-side test with Sparrow would
+  be a good next step. Say so if you want it planned.
+- Still open: do task 47 sooner (12-23; task 48 would fit right after it); task 46 sooner (12-22); SigLIP 2 for naming (12-13); a newer
+  Qwen in the comparison (12-20); stricter promotion rule after task 44 (12-19).
+
+### Sources
+- Repo (#104 branch at 69c9c3a): `claudeknows/distance.py` (`size_prior_metres`, `estimate_distances`, `check_distances`),
+  `claudeknows/detector.py` (`ClampBoundingBoxes` in the training transform).
+- arxiv.org and huggingface.co could not be opened from this session; papers are judged from search listings.
+- mono-nav-perception: https://github.com/kzz0101/mono-nav-perception
+- Masked Object Modeling (2401.03191): https://arxiv.org/html/2401.03191v2 ; MonoPRIO: https://arxiv.org/pdf/2605.14781
+- Sparrow: https://github.com/Solenvo/sparrow (README and MODEL_CARD.md read directly)
+- easydetect: https://pypi.org/project/easydetect/0.8.4/
+- Depth Anything V2 licence section: https://github.com/DepthAnything/Depth-Anything-V2#license ; metric models:
+  https://github.com/DepthAnything/Depth-Anything-V2/tree/main/metric_depth ; review of the metric pages' licences:
+  https://github.com/zspacelabs/bunsen/pull/1524 ; Hypersim data licence: https://github.com/apple/ml-hypersim
+
 ## 2026-12-23
 
 **Summary.** One pull request is open, #102 (research 12-22), so I started from it. Tasks 29s and 37-46 still wait for the dev routine.
