@@ -1,5 +1,45 @@
 # Progress log
 
+## 2026-12-25
+**This includes everything from PRs #102, #103, #104, #105 and #106.** Merging this one is enough; the others will close
+automatically. Today's branch started from #106 (research 12-25), which already contains the other four and the latest
+`main`. `main` has all the code the roadmap marks as done up to 29r and tasks 30-35; 29s (from #104), today's 37 and the
+research notes for tasks 46-49 come in with this PR.
+
+**Done: task 37, learning new things should no longer make it forget bottles, keys and shoes**
+- Why: the "grow" notebook teaches the detector things you have named (a lamp, a mug). It trained only on photos of those new
+  things. Any bottle, keys or shoes it wasn't sure about in them was taught as "nothing here", so it could unlearn them.
+- **It now practises on the original photos too.** It takes some of the training photos the learning loop saved in Drive
+  (`claudeknows_models/training_set/`): as many as there are new photos, but at least 100 and at most 600. Gold photos and the
+  normal test photos are left out. If nothing is saved there yet, it says "no original photos to replay" and goes on without.
+- **Each object has its own cut-off.** In the new photos, a bottle, keys or shoes found above that object's own saved cut-off
+  counts as a label (before: 70% sure for all of them). If it is between 30% sure and the cut-off, that spot is painted over
+  with the photo's average colour, so it is not taught as "nothing here". Labelled objects are never painted.
+- The notebook prints one line saying how many photos and boxes were used, and it is saved in `my_things/versions.json`.
+- **Two changes from the research plan.** (1) The plan said to take all keys photos first. In a small run (100 photos) that
+  could leave no bottles or shoes at all, so photos are picked in turns: keys, bottle, shoes, and so on. (2) The grow
+  notebook only reads the saved photo set. It never rebuilds or replaces it, which would be slow and would change what the
+  learning loop trains on.
+- Training can take up to about twice as long when the saved photos are used. The rule for replacing a model (gold set) is
+  unchanged.
+- **Not known yet:** whether this really stops the forgetting. That needs a real grow run on Colab with a gold set.
+- Tests: 9 new, using small made-up photos. The full suite passes (355 passed, 2 skipped).
+
+**Next**
+- 38 (grow runs use the main training recipe), then 39-49 in roadmap order.
+
+**For Alex to decide**
+- **Which task next?** The research notes suggest two that could go before 38. Tasks **47 and 48** fix faults in the distance
+  estimates (upright iPhone photos come out about 13% too close; objects cut off by the photo edge get a wrong distance). They
+  are about your main priority, so I would do them next. Say "do 47 and 48 first" if you agree; otherwise I keep the roadmap order.
+- **Wait with the first real grow run until task 49 is done?** I would. Today a named thing can be visible in a training photo
+  without a box, and is then taught as "nothing here"; 49 fixes that. Everything else can be used as normal.
+- Still open from earlier: "use the credits file" for the photographer split (12-18), SigLIP 2 for naming objects
+  (research 12-13).
+
+Authorship check (`git log --format='%h %an <%ae> | %cn <%ce> | %s'` on `main` and this branch): all commits by Claude
+(noreply@anthropic.com) or Alex (alexg-sketch, merged on GitHub).
+
 ## 2026-12-23
 **This includes everything from PRs #102 and #103.** Merging this one is enough; the others will close automatically.
 Today's branch started from #103 (research 12-23), which already contains #102 and the latest `main`. `main` has all the
