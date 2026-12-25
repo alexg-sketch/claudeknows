@@ -54,7 +54,7 @@ was found. There is one useful update on the depth licence question from yesterd
 ### For Alex to decide
 - **Depth licence, update to 12-24.** Sources still disagree about our exact metres model: one review says its page states no licence,
   others list it as Apache-2.0. A possible fallback turned up: the makers' README puts **Video-Depth-Anything-Small** under Apache-2.0, and the
-  metres version's page is reported to carry an Apache-2.0 tag. The 11-18 entry said the official metres version was built only on the
+  metres version's page is reported to carry an Apache-2.0 tag. The 11-19 entry said the official metres version was built only on the
   Large model; the README now lists its own Small version. It would need testing on your tape-measured photos. Nothing to do now.
 - Still open: do task 47 sooner, then 48 (12-23, 12-24); task 46 sooner (12-22); Sparrow for the Pi (12-24); SigLIP 2 for naming (12-13); a
   newer Qwen in the comparison (12-20); stricter promotion rule after task 44 (12-19).
