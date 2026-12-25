@@ -3,6 +3,74 @@
 Daily notes from the research advisor. The dev routine reads the roadmap tasks tagged
 `[research YYYY-MM-DD]`; this file holds the reasoning and sources behind them.
 
+## 2026-12-25
+
+**Summary.** Four pull requests are open. The newest, #105 (research 12-24), already contains #102, #103 and #104, so I started from it.
+Tasks 37-48 still wait for the dev routine, so today is **one small task (49)**. Research on teaching a detector new objects step by step
+keeps naming one cause of trouble: photos that show several learned objects but have a box for only some of them. I checked whether
+our "grow" step makes such photos, by running the real code on made-up walks. **It does, and a second look at a walk is also counted as new
+photos.** Both faults are fixable from information the finder already has. No new permissively licensed detector or small metres model
+was found. There is one useful update on the depth licence question from yesterday.
+
+### Recommendations
+
+**1. Box every named thing in the photos `grow.py` trains on, and count each photo once (new task 49).**
+- Fault 1, missing boxes: `daily._keep_frames` keeps only the 8 best photos **per object**. When a mug and a lamp are both in a photo that was
+  kept for the lamp, the mug's box is thrown away, although the finder had found and grouped it. `grow.build_frames` then trains on
+  that photo with the lamp boxed and the mug as "nothing here". `add_replay` does not repair this: it only adds bottle, keys and shoes.
+- Fault 2, repeats: "look again at a walk" recognises the named things and stores the same photos and boxes a second time, under a new day. So
+  one walk can pass the "30 photos on 2+ days" test with only 8 different photos. The same boxes also go into training more than once.
+- Measured with the real `process_objects`, `build_frames` and `split_frames` (three named things, all visible in all 20 photos of a walk,
+  random finder scores), and with a throwaway version of the fix:
+
+  | Case | Today | With the fix |
+  | --- | --- | --- |
+  | 4 different walks: things that have a box | 96 of 174 | 174 of 174 |
+  | same, average over 100 random runs | 51% | 100% |
+  | 1 walk looked at 4 times: photos counted per thing | 32, "4 days" | 8, 1 day |
+  | same: boxes used in training (18 photos) | 96 (24 different) | 54, all different |
+
+- Limits: these are made-up walks where everything is always in view, so this shows the bookkeeping, not model accuracy. In real walks
+  things overlap less and the missing share will be smaller; task 49 logs the real number. Things the finder missed stay without a box.
+- Why it matters: the detector is told that a mug is background in some photos and a mug in others. The published size of the
+  damage varies: one study lost only about 5% mAP with 30% of boxes missing on a big, clean dataset. We have ~30 photos per
+  thing, so I expect it to matter more, but that is a guess. RCLPOD (published 2026) treats missing boxes as the main weakness of replay methods and fills them
+  in, which is the same idea.
+- Expected gain: better scores on Alex's own things, a fairer held-back test (an unboxed but correctly found mug now counts as a false alarm), and
+  no training on too few different photos. Effort: ~50 lines + tests, no new dependency. Risk: low; the gold-set gate does not change. Licence: own code.
+- How: see task 49. It is independent of 37 and 38, but should be in place before the first real grow run.
+
+### Considered but not recommended
+- **Removing small boxes that sit inside bigger ones** (a bottle's lid as its own "object"): I checked, and today's duplicate removal does keep
+  both. But a mug on a tray looks exactly the same to such a rule, so it would delete real things. "Not a thing" in the quiz handles it.
+- **Letting the current model add boxes for Alex's own things by itself:** would also cover things the finder missed, but it trains the model on its own
+  unchecked guesses, which the 10-12 rules warn about.
+- **YOLO LwF (self-distillation against forgetting, 2025):** reports +2 to 3 mAP over earlier methods, but it is built for YOLO. Task 37 comes first.
+- **Metric Video Depth Anything Small (28.4M parameters):** see below. For videos, trained on synthetic driving and indoor scenes
+  (Virtual KITTI and IRS); no evidence it beats our model on single indoor photos.
+- **LibreYOLO (MIT code):** a trainer that wraps RF-DETR, D-FINE and others. The weights keep their own licences and most
+  families are marked experimental; no reason to change detector.
+
+### For Alex to decide
+- **Depth licence, update to 12-24.** Sources still disagree about our exact metres model: one review says its page states no licence,
+  others list it as Apache-2.0. A possible fallback turned up: the makers' README puts **Video-Depth-Anything-Small** under Apache-2.0, and the
+  metres version's page is reported to carry an Apache-2.0 tag. The 11-18 entry said the official metres version was built only on the
+  Large model; the README now lists its own Small version. It would need testing on your tape-measured photos. Nothing to do now.
+- Still open: do task 47 sooner, then 48 (12-23, 12-24); task 46 sooner (12-22); Sparrow for the Pi (12-24); SigLIP 2 for naming (12-13); a
+  newer Qwen in the comparison (12-20); stricter promotion rule after task 44 (12-19).
+
+### Sources
+- Repo (#105 branch at b216e03): `claudeknows/daily.py` (`_keep_frames`, `process_objects`, `look_again`), `claudeknows/memory.py` (`add`,
+  `counts`), `claudeknows/grow.py` (`ready_objects`, `build_frames`, `split_frames`, `add_replay`), `notebooks/daily_discovery.ipynb`.
+- arxiv.org, huggingface.co and proceedings.mlr.press could not be used directly; papers and model pages are judged from search listings.
+- RCLPOD (PMLR 330, 2026): https://proceedings.mlr.press/v330/monte26b.html ; https://arxiv.org/abs/2409.05650
+- Modeling Missing Annotations for Incremental Learning in Object Detection (2022): https://arxiv.org/abs/2204.08766
+- Soft Sampling for Robust Object Detection (30% missing boxes, about 5% drop on PASCAL VOC): https://arxiv.org/abs/1806.06986
+- YOLO LwF: https://arxiv.org/abs/2503.04688 ; LibreYOLO licences: https://www.libreyolo.com/docs/licensing
+- Video Depth Anything (README read directly): https://github.com/DepthAnything/Video-Depth-Anything ; metres version, Small:
+  https://huggingface.co/depth-anything/Metric-Video-Depth-Anything-Small
+- Licence review of the V2 metres models (read directly): https://github.com/zspacelabs/bunsen/pull/1524
+
 ## 2026-12-24
 
 **Summary.** Three pull requests are open. The newest, #104 (dev 12-23, task 29s), already contains #103 and #102, so I started from
