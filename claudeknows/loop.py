@@ -478,6 +478,31 @@ def build_training_photos(root, photos_dir=None, cap=300, negatives=120, fps=2.0
     run(py + ["claudeknows.autobox", "fill", str(root), "--threshold", str(OWL_FILL_THRESHOLD)])
 
 
+def ensure_ignore_boxes(root, snapshot_dir, run=None, log=print):
+    """Task 29s: a snapshot saved before `web/ignore_boxes.json` existed gets one after unpacking.
+    The list is kept next to the snapshot (its photos and id don't change), so the ~4 minute scan
+    happens once. If it fails, training goes on without the list, as before."""
+    import shutil
+    import subprocess
+    import sys
+    from .detection_data import IGNORE_FILE
+    here, saved = Path(root) / "web" / IGNORE_FILE, Path(snapshot_dir) / IGNORE_FILE
+    if here.exists() or not here.parent.is_dir():
+        return
+    if saved.exists():
+        shutil.copyfile(saved, here)
+        return
+    run = run or (lambda cmd: subprocess.run(cmd, check=True))
+    try:
+        run([sys.executable, "-m", "claudeknows.detection_data", "ignore-boxes", "--root", str(root)])
+        if here.exists():
+            tmp = saved.with_name(saved.name + ".tmp")
+            shutil.copyfile(here, tmp)
+            tmp.replace(saved)
+    except (OSError, subprocess.CalledProcessError) as e:
+        log(f"could not make the list of small unlabelled objects ({e}): going on without it")
+
+
 def prepare_training_photos(root, photos_dir=None, snapshot_dir=None, cap=300, negatives=120,
                             fps=2.0, run=None, today=None, log=print):
     """Put the original training photos in `root` (Colab's temporary disk).
@@ -506,6 +531,7 @@ def prepare_training_photos(root, photos_dir=None, snapshot_dir=None, cap=300, n
                 sid = snapshot_id(snap)
                 msg = f"training photos: snapshot {sid} ({manifest.get('photos', 0)} photos) reused"
                 log(msg)
+                ensure_ignore_boxes(root, snap, run, log)
                 return {"snapshot": sid, "reused": True, "photos": manifest.get("photos", 0),
                         "message": msg}
     log(f"training photos: building ({why}); this takes a while")
@@ -519,14 +545,15 @@ def prepare_training_photos(root, photos_dir=None, snapshot_dir=None, cap=300, n
 
 def colab_retrain_fn(root, models_dir, frames_dir, photos_dir=None, gold_dir=None, epochs=15,
                      workers=2, noise_floor=True, snapshot_dir=None, cooldown_epochs=0, rfs_thresh=0.0,
-                     paste_balance=False, hide_p=0.0, log=print):
+                     paste_balance=False, hide_p=0.0, paint_ignored=False, log=print):
     """retrain_fn for Colab: put the original photos in `root` (from the Drive snapshot when
     possible, task 29d), measure any missing noise-floor seeds (only with a gold set; again
     whenever the snapshot changes), then train + gate one candidate on the original photos +
     approved walk frames. The gold set lives in `gold_dir` (Drive). `cooldown_epochs` > 0
     turns on the task 29l cool-down (a new recipe, so the noise floor is measured again);
     `rfs_thresh` / `paste_balance` turn on task 29m (practise keys more; also a new recipe);
-    `hide_p` > 0 turns on task 29n (partly hidden objects; also a new recipe)."""
+    `hide_p` > 0 turns on task 29n (partly hidden objects; also a new recipe);
+    `paint_ignored` turns on task 29s (paint over small unlabelled objects; also a new recipe)."""
     from argparse import Namespace
     from . import retrain
     from .selflabel import self_samples
@@ -537,7 +564,8 @@ def colab_retrain_fn(root, models_dir, frames_dir, photos_dir=None, gold_dir=Non
         sid = photos["snapshot"]
         a = Namespace(root=root, gold_dir=gold_dir, epochs=epochs, batch_size=4, patience=4,
                       workers=workers, max_batches=None, cooldown_epochs=cooldown_epochs,
-                      rfs_thresh=rfs_thresh, paste_balance=paste_balance, hide_p=hide_p)
+                      rfs_thresh=rfs_thresh, paste_balance=paste_balance, hide_p=hide_p,
+                      paint_ignored=paint_ignored)
         base, gsamps, gold, kwargs = retrain._data(a, log)
         if noise_floor and gsamps:
             missing = retrain.noise_progress(models_dir, retrain.recipe_of(kwargs, training_set=sid),
