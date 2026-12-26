@@ -3,6 +3,74 @@
 Daily notes from the research advisor. The dev routine reads the roadmap tasks tagged
 `[research YYYY-MM-DD]`; this file holds the reasoning and sources behind them.
 
+## 2026-12-26
+
+**Summary.** Six pull requests are open. The newest, #107 (dev 12-25, task 37), already contains #102 to #106, so I started from it.
+Tasks 38-49 still wait for the dev routine, so today is **one small task (50)**. I looked at how the object memory decides what to keep,
+and found that **it forgets things Alex has already answered**: only the newest 60 "not a thing / don't care" answers are kept, for
+everything together. At up to 40 questions per run that limit can be reached in two sessions, and then the quiz starts asking
+the same things again. No new permissively licensed detector or small metres model was found. One more source says the exact depth
+model we use for metres is **non-commercial**; see "For Alex to decide".
+
+### Recommendations
+
+**1. Never forget Alex's answers (new task 50).**
+- Fault 1, ignored things: `memory._add_vecs` keeps `MAX_VIEWS = 60` fingerprints per owner, dropping the oldest. That is sensible for one
+  mug, but all ignored things share the single owner `#ignore`, and each is stored once. The 61st ignored thing deletes the first.
+- Fault 2, named things: every automatic "that is your mug" sighting also adds a fingerprint. After enough of them, the views Alex
+  confirmed are pushed out by near-copies of one view, so the mug seen from another side becomes a question again.
+- Measured with the real `process_objects`, `answer` and `ObjectMemory` on made-up fingerprints, and with a throwaway version of the fix:
+
+  | Case | Today | With the fix |
+  | --- | --- | --- |
+  | the same 100 junk things in view every day, all answered "not a thing": questions on days 1-6 | 40, 40, 40, 40, 40, 40 | 40, 40, 20, 0, 0, 0 |
+  | 5 different confirmed views of a mug, then 80 automatic sightings of one of them: confirmed views still recognised | 1 of 5 | 5 of 5 |
+
+- Limits: the first row is a hard case (the same things always in view, made-up fingerprints that are never confused). In real walks the
+  repeats will be fewer. I cannot see Alex's memory folder, so I do not know whether 60 has been passed yet; task 50 prints it.
+- Evidence outside our code: this is the "sliding window or growing window" choice in systems that update a stored fingerprint by
+  themselves (biometrics). Work there warns that automatic updates can pull the reference away from the real owner, and proposes
+  keeping the original confirmed part separately (Giot and Rosenberger, 2012). DualMem (May 2026) reports that a memory of
+  background-like things removed 45-66% of false "unknown object" finds, which supports keeping the ignore list whole.
+- Expected gain: fewer repeat questions, which saves Alex's time directly; steadier recognition of named things. No accuracy number promised.
+- Effort: ~50 lines + tests, no new dependency. Licence: own code. Risk: low to medium. A longer ignore list can also hide something new
+  that happens to look like an old ignored thing (skipped at 0.85 similarity, without a question). That risk exists today; the task
+  counts these close calls so the cut-off can be judged later.
+- Fingerprints already dropped cannot be recovered: the answers log does not store them. Those things are asked about one more time.
+- How: see task 50. It does not depend on 38-49. If 39 or 40 is built first, the new columns must be trimmed together.
+
+### Considered but not recommended
+- **Choosing the most varied 60 views instead of the newest (herding, k-center):** a small public comparison on image classification finds "typical"
+  examples beat random ones, but keeping confirmed views first is simpler and solves the fault we can reproduce.
+- **A separate, stricter cut-off for ignoring:** plausible, but there is no data yet; task 50 collects it.
+- **Copying DualMem itself:** it adds a memory of future-task objects and needs calibration data we do not have. Same conclusion as 12-22.
+- **"Fine-Tuning Matters" (CVPR 2026, few-shot detection):** slow, plateau-aware fine-tuning of a strong pretrained detector did well without heavy
+  augmentation. Already covered on 11-27 (task 29l, cool-down).
+- **Replay for indoor drones (Feb 2026):** picking replay photos by how much the model has forgotten them beat random picking at a 5% replay
+  budget. Interesting after the first real grow run; task 37 has just added replay.
+- **DEIMv2 (small detectors on DINOv3 features):** strong scores, but some sizes build on DINOv3, which has Meta's own licence. No reason to
+  change Alex's detector.
+
+### For Alex to decide
+- **Do task 50 early?** It saves your own quiz time and is small. I would do 47 and 48 first (distance, your main priority), then 50.
+- **Metres model licence, update to 12-24 and 12-25.** A third source (the DepthCore toolkit) lists the exact model we use for metres,
+  Depth-Anything-V2-Metric-Indoor-Small, as **CC-BY-NC-4.0, meaning no commercial use**. LightlyTrain's documentation was reported by a search to call
+  a small indoor metres model Apache-2.0. I could not open the official page, so this is unsettled. Fine for a personal project; treat it
+  as **not cleared for selling** until the makers confirm. The near/far model is clearly Apache-2.0, and the size estimate is our own code.
+- Still open: do 47 and 48 sooner (12-23, 12-24); wait with the first real grow run until 49 (12-25); task 46 sooner (12-22); Sparrow for the
+  Pi (12-24); SigLIP 2 for naming (12-13); a newer Qwen in the comparison (12-20); stricter promotion rule after task 44 (12-19).
+
+### Sources
+- Repo (#107 branch at 1644c66): `claudeknows/memory.py` (`MAX_VIEWS`, `_add_vecs`, `ignore`, `recognise`), `claudeknows/daily.py`
+  (`process_objects`, `answer`, `QUESTIONS_PER_DAY`), `notebooks/daily_discovery.ipynb`.
+- arxiv.org and docs.lightly.ai could not be opened from this session; papers and the LightlyTrain page are judged from search results.
+- Hybrid Template Update (Giot, Rosenberger, 2012): https://arxiv.org/abs/1207.0783 ; Performance Evaluation of Biometric Template Update:
+  https://arxiv.org/abs/1203.1502
+- DualMem: https://arxiv.org/abs/2605.23634
+- Replay selection comparison: https://github.com/barnil/continual-learning-replay ; indoor drones: https://arxiv.org/html/2602.13440v1
+- Fine-Tuning Matters: https://arxiv.org/abs/2603.28182 ; DEIMv2: https://github.com/Intellindust-AI-Lab/DEIMv2
+- Depth licence: https://github.com/waybe123/DepthCore (read directly) ; https://docs.lightly.ai/train/stable/depth_estimation.html
+
 ## 2026-12-25
 
 **Summary.** Four pull requests are open. The newest, #105 (research 12-24), already contains #102, #103 and #104, so I started from it.
