@@ -3,6 +3,348 @@
 Daily notes from the research advisor. The dev routine reads the roadmap tasks tagged
 `[research YYYY-MM-DD]`; this file holds the reasoning and sources behind them.
 
+## 2026-12-26
+
+**Summary.** Six pull requests are open. The newest, #107 (dev 12-25, task 37), already contains #102 to #106, so I started from it.
+Tasks 38-49 still wait for the dev routine, so today is **one small task (50)**. I looked at how the object memory decides what to keep,
+and found that **it forgets things Alex has already answered**: only the newest 60 "not a thing / don't care" answers are kept, for
+everything together. At up to 40 questions per run that limit can be reached in two sessions, and then the quiz starts asking
+the same things again. No new permissively licensed detector or small metres model was found. One more source says the exact depth
+model we use for metres is **non-commercial**; see "For Alex to decide".
+
+### Recommendations
+
+**1. Never forget Alex's answers (new task 50).**
+- Fault 1, ignored things: `memory._add_vecs` keeps `MAX_VIEWS = 60` fingerprints per owner, dropping the oldest. That is sensible for one
+  mug, but all ignored things share the single owner `#ignore`, and each is stored once. The 61st ignored thing deletes the first.
+- Fault 2, named things: every automatic "that is your mug" sighting also adds a fingerprint. After enough of them, the views Alex
+  confirmed are pushed out by near-copies of one view, so the mug seen from another side becomes a question again.
+- Measured with the real `process_objects`, `answer` and `ObjectMemory` on made-up fingerprints, and with a throwaway version of the fix:
+
+  | Case | Today | With the fix |
+  | --- | --- | --- |
+  | the same 100 junk things in view every day, all answered "not a thing": questions on days 1-6 | 40, 40, 40, 40, 40, 40 | 40, 40, 20, 0, 0, 0 |
+  | 5 different confirmed views of a mug, then 80 automatic sightings of one of them: confirmed views still recognised | 1 of 5 | 5 of 5 |
+
+- Limits: the first row is a hard case (the same things always in view, made-up fingerprints that are never confused). In real walks the
+  repeats will be fewer. I cannot see Alex's memory folder, so I do not know whether 60 has been passed yet; task 50 prints it.
+- Evidence outside our code: this is the "sliding window or growing window" choice in systems that update a stored fingerprint by
+  themselves (biometrics). Work there warns that automatic updates can pull the reference away from the real owner, and proposes
+  keeping the original confirmed part separately (Giot and Rosenberger, 2012). DualMem (May 2026) reports that a memory of
+  background-like things removed 45-66% of false "unknown object" finds, which supports keeping the ignore list whole.
+- Expected gain: fewer repeat questions, which saves Alex's time directly; steadier recognition of named things. No accuracy number promised.
+- Effort: ~50 lines + tests, no new dependency. Licence: own code. Risk: low to medium. A longer ignore list can also hide something new
+  that happens to look like an old ignored thing (skipped at 0.85 similarity, without a question). That risk exists today; the task
+  counts these close calls so the cut-off can be judged later.
+- Fingerprints already dropped cannot be recovered: the answers log does not store them. Those things are asked about one more time.
+- How: see task 50. It does not depend on 38-49. If 39 or 40 is built first, the new columns must be trimmed together.
+
+### Considered but not recommended
+- **Choosing the most varied 60 views instead of the newest (herding, k-center):** a small public comparison on image classification finds "typical"
+  examples beat random ones, but keeping confirmed views first is simpler and solves the fault we can reproduce.
+- **A separate, stricter cut-off for ignoring:** plausible, but there is no data yet; task 50 collects it.
+- **Copying DualMem itself:** it adds a memory of future-task objects and needs calibration data we do not have. Same conclusion as 12-22.
+- **"Fine-Tuning Matters" (CVPR 2026, few-shot detection):** slow, plateau-aware fine-tuning of a strong pretrained detector did well without heavy
+  augmentation. Already covered on 11-27 (task 29l, cool-down).
+- **Replay for indoor drones (Feb 2026):** picking replay photos by how much the model has forgotten them beat random picking at a 5% replay
+  budget. Interesting after the first real grow run; task 37 has just added replay.
+- **DEIMv2 (small detectors on DINOv3 features):** strong scores, but some sizes build on DINOv3, which has Meta's own licence. No reason to
+  change Alex's detector.
+
+### For Alex to decide
+- **Do task 50 early?** It saves your own quiz time and is small. I would do 47 and 48 first (distance, your main priority), then 50.
+- **Metres model licence, update to 12-24 and 12-25.** A third source (the DepthCore toolkit) lists the exact model we use for metres,
+  Depth-Anything-V2-Metric-Indoor-Small, as **CC-BY-NC-4.0, meaning no commercial use**. LightlyTrain's documentation was reported by a search to call
+  a small indoor metres model Apache-2.0. I could not open the official page, so this is unsettled. Fine for a personal project; treat it
+  as **not cleared for selling** until the makers confirm. The near/far model is clearly Apache-2.0, and the size estimate is our own code.
+- Still open: do 47 and 48 sooner (12-23, 12-24); wait with the first real grow run until 49 (12-25); task 46 sooner (12-22); Sparrow for the
+  Pi (12-24); SigLIP 2 for naming (12-13); a newer Qwen in the comparison (12-20); stricter promotion rule after task 44 (12-19).
+
+### Sources
+- Repo (#107 branch at 1644c66): `claudeknows/memory.py` (`MAX_VIEWS`, `_add_vecs`, `ignore`, `recognise`), `claudeknows/daily.py`
+  (`process_objects`, `answer`, `QUESTIONS_PER_DAY`), `notebooks/daily_discovery.ipynb`.
+- arxiv.org and docs.lightly.ai could not be opened from this session; papers and the LightlyTrain page are judged from search results.
+- Hybrid Template Update (Giot, Rosenberger, 2012): https://arxiv.org/abs/1207.0783 ; Performance Evaluation of Biometric Template Update:
+  https://arxiv.org/abs/1203.1502
+- DualMem: https://arxiv.org/abs/2605.23634
+- Replay selection comparison: https://github.com/barnil/continual-learning-replay ; indoor drones: https://arxiv.org/html/2602.13440v1
+- Fine-Tuning Matters: https://arxiv.org/abs/2603.28182 ; DEIMv2: https://github.com/Intellindust-AI-Lab/DEIMv2
+- Depth licence: https://github.com/waybe123/DepthCore (read directly) ; https://docs.lightly.ai/train/stable/depth_estimation.html
+
+## 2026-12-25
+
+**Summary.** Four pull requests are open. The newest, #105 (research 12-24), already contains #102, #103 and #104, so I started from it.
+Tasks 37-48 still wait for the dev routine, so today is **one small task (49)**. Research on teaching a detector new objects step by step
+keeps naming one cause of trouble: photos that show several learned objects but have a box for only some of them. I checked whether
+our "grow" step makes such photos, by running the real code on made-up walks. **It does, and a second look at a walk is also counted as new
+photos.** Both faults are fixable from information the finder already has. No new permissively licensed detector or small metres model
+was found. There is one useful update on the depth licence question from yesterday.
+
+### Recommendations
+
+**1. Box every named thing in the photos `grow.py` trains on, and count each photo once (new task 49).**
+- Fault 1, missing boxes: `daily._keep_frames` keeps only the 8 best photos **per object**. When a mug and a lamp are both in a photo that was
+  kept for the lamp, the mug's box is thrown away, although the finder had found and grouped it. `grow.build_frames` then trains on
+  that photo with the lamp boxed and the mug as "nothing here". `add_replay` does not repair this: it only adds bottle, keys and shoes.
+- Fault 2, repeats: "look again at a walk" recognises the named things and stores the same photos and boxes a second time, under a new day. So
+  one walk can pass the "30 photos on 2+ days" test with only 8 different photos. The same boxes also go into training more than once.
+- Measured with the real `process_objects`, `build_frames` and `split_frames` (three named things, all visible in all 20 photos of a walk,
+  random finder scores), and with a throwaway version of the fix:
+
+  | Case | Today | With the fix |
+  | --- | --- | --- |
+  | 4 different walks: things that have a box | 96 of 174 | 174 of 174 |
+  | same, average over 100 random runs | 51% | 100% |
+  | 1 walk looked at 4 times: photos counted per thing | 32, "4 days" | 8, 1 day |
+  | same: boxes used in training (18 photos) | 96 (24 different) | 54, all different |
+
+- Limits: these are made-up walks where everything is always in view, so this shows the bookkeeping, not model accuracy. In real walks
+  things overlap less and the missing share will be smaller; task 49 logs the real number. Things the finder missed stay without a box.
+- Why it matters: the detector is told that a mug is background in some photos and a mug in others. The published size of the
+  damage varies: one study lost only about 5% mAP with 30% of boxes missing on a big, clean dataset. We have ~30 photos per
+  thing, so I expect it to matter more, but that is a guess. RCLPOD (published 2026) treats missing boxes as the main weakness of replay methods and fills them
+  in, which is the same idea.
+- Expected gain: better scores on Alex's own things, a fairer held-back test (an unboxed but correctly found mug now counts as a false alarm), and
+  no training on too few different photos. Effort: ~50 lines + tests, no new dependency. Risk: low; the gold-set gate does not change. Licence: own code.
+- How: see task 49. It is independent of 37 and 38, but should be in place before the first real grow run.
+
+### Considered but not recommended
+- **Removing small boxes that sit inside bigger ones** (a bottle's lid as its own "object"): I checked, and today's duplicate removal does keep
+  both. But a mug on a tray looks exactly the same to such a rule, so it would delete real things. "Not a thing" in the quiz handles it.
+- **Letting the current model add boxes for Alex's own things by itself:** would also cover things the finder missed, but it trains the model on its own
+  unchecked guesses, which the 10-12 rules warn about.
+- **YOLO LwF (self-distillation against forgetting, 2025):** reports +2 to 3 mAP over earlier methods, but it is built for YOLO. Task 37 comes first.
+- **Metric Video Depth Anything Small (28.4M parameters):** see below. For videos, trained on synthetic driving and indoor scenes
+  (Virtual KITTI and IRS); no evidence it beats our model on single indoor photos.
+- **LibreYOLO (MIT code):** a trainer that wraps RF-DETR, D-FINE and others. The weights keep their own licences and most
+  families are marked experimental; no reason to change detector.
+
+### For Alex to decide
+- **Depth licence, update to 12-24.** Sources still disagree about our exact metres model: one review says its page states no licence,
+  others list it as Apache-2.0. A possible fallback turned up: the makers' README puts **Video-Depth-Anything-Small** under Apache-2.0, and the
+  metres version's page is reported to carry an Apache-2.0 tag. The 11-19 entry said the official metres version was built only on the
+  Large model; the README now lists its own Small version. It would need testing on your tape-measured photos. Nothing to do now.
+- Still open: do task 47 sooner, then 48 (12-23, 12-24); task 46 sooner (12-22); Sparrow for the Pi (12-24); SigLIP 2 for naming (12-13); a
+  newer Qwen in the comparison (12-20); stricter promotion rule after task 44 (12-19).
+
+### Sources
+- Repo (#105 branch at b216e03): `claudeknows/daily.py` (`_keep_frames`, `process_objects`, `look_again`), `claudeknows/memory.py` (`add`,
+  `counts`), `claudeknows/grow.py` (`ready_objects`, `build_frames`, `split_frames`, `add_replay`), `notebooks/daily_discovery.ipynb`.
+- arxiv.org, huggingface.co and proceedings.mlr.press could not be used directly; papers and model pages are judged from search listings.
+- RCLPOD (PMLR 330, 2026): https://proceedings.mlr.press/v330/monte26b.html ; https://arxiv.org/abs/2409.05650
+- Modeling Missing Annotations for Incremental Learning in Object Detection (2022): https://arxiv.org/abs/2204.08766
+- Soft Sampling for Robust Object Detection (30% missing boxes, about 5% drop on PASCAL VOC): https://arxiv.org/abs/1806.06986
+- YOLO LwF: https://arxiv.org/abs/2503.04688 ; LibreYOLO licences: https://www.libreyolo.com/docs/licensing
+- Video Depth Anything (README read directly): https://github.com/DepthAnything/Video-Depth-Anything ; metres version, Small:
+  https://huggingface.co/depth-anything/Metric-Video-Depth-Anything-Small
+- Licence review of the V2 metres models (read directly): https://github.com/zspacelabs/bunsen/pull/1524
+
+## 2026-12-24
+
+**Summary.** Three pull requests are open. The newest, #104 (dev 12-23, task 29s), already contains #103 and #102, so I started from
+it. Tasks 37-47 still wait for the dev routine, so today is **one small task (48)** about the main priority, "how far away". I
+looked at what happens to the metres when an object is **cut off by the edge of the photo**, ran our own code on made-up
+examples, and found the size estimate then says "too far", and can also spoil the metres of the *other* objects in the same photo.
+Two things to know, no change made: **Sparrow**, a very small new Apache-2.0 detector that could suit the Raspberry Pi, and an
+**unclear licence** on the exact depth model that gives us metres.
+
+### Recommendations
+
+**1. Do not use the size estimate for objects cut off by the photo's edge (new task 48).**
+- What: when a detected box touches the edge of the photo, skip the "known real size" estimate for that object, use the depth model
+  alone, and leave the object out of the per-photo scale correction.
+- Why here: `size_prior_metres` assumes the box shows the whole object. If only half of a bottle is in the photo, the box is half as
+  long and the estimate doubles. Training clips boxes at the edge (`ClampBoundingBoxes`), so the detector learns to box only the visible
+  part. Alex asked for objects "at the edge of the frame", and tasks 21 and 23l did not cover this case.
+- Measured with the real `estimate_distances`, a fake depth model that is exactly right, and everything at 1.0 m:
+
+  | Photo | Shown today | With the rule |
+  | --- | --- | --- |
+  | bottle 40% cut off | 1.29 m | 1.0 m |
+  | bottle 50% cut off | 1.41 m | 1.0 m |
+  | bottle and shoe both 50% cut off, plus whole keys | bottle 2.0, shoe 2.0, keys 1.41 m | all 1.0 m |
+  | bottle 50% cut off, plus whole shoe and keys | bottle 1.73, shoe 1.22, keys 1.22 m | all 1.0 m |
+
+  The last two rows are the worse fault: with 2+ sized objects in a photo the code computes one scale from them and applies it to
+  everything, so a cut-off bottle also moves the whole shoe and the keys. In the last row the shoe is even marked "ok".
+- Expected gain: removes an error of up to about 2x on objects at the edge. Only photos with lens information are affected (phone
+  photos; video frames have no size estimate). Near/far order does not change. How often it happens in Alex's photos is unknown.
+- Limits: these numbers show the arithmetic, not real-photo accuracy, because the fake depth model is perfect. The 1% edge margin is my choice, not a published
+  value. A whole object that just touches the edge loses a good size estimate and falls back to the depth model.
+- Evidence outside our code: a pinhole-distance project (mono-nav-perception) states accuracy drops when objects are "cut off at the
+  frame border", without a fix. I found no paper that tests this exact rule; it follows from the geometry.
+- Effort: ~25 lines + tests, no new dependency. Risk: low. Licence: own code.
+- How: see task 48. It touches the same functions as task 47, so it is easiest to do straight after it.
+
+### Considered but not recommended
+- **Sparrow (Solenvo, 1.x, Apache-2.0 code and weights):** 2.72M parameters, box AP 40.4 on COCO by its own tests, about level with
+  YOLO26n but without the AGPL licence. It also draws outlines (masks), fine-tunes on custom data and exports to ONNX. Very interesting
+  for the Pi, but it is new, all numbers are the authors' own, I found no Raspberry Pi timing, and changing detector is Alex's choice.
+- **Using the size estimate as a "no farther than" limit** (a cut-off, half-hidden or foreshortened object only ever looks smaller, so the
+  estimate errs to the far side): sound idea, also for shoes pointing at the camera, but real sizes vary. Wait for tape-measured results
+  after task 47.
+- **Learned per-object distance networks (Masked Object Modeling / DistFormer; MonoPRIO, 2026):** made for driving data and need many
+  measured distances to train. We have a handful, for testing only.
+- **easydetect 0.8.4 (3 Dec 2026, Apache-2.0):** update of the D-FINE-style wrapper noted on 12-14; no reason to change detector.
+- **Depth:** no new small, permissively licensed metric model found. Depth Anything 3's metric model is still Large only.
+
+### For Alex to decide
+- **Licence of the metres model, before any commercial use.** The Depth Anything V2 README puts "Depth-Anything-V2-Small" under
+  Apache-2.0, but does not mention the separate metric (metres) versions. One developer who reviewed their Hugging Face pages reports
+  that they state no licence, except Outdoor-Large. That differs from the 10-16 entry, which said "labelled Apache-2.0". I could not
+  open Hugging Face to check. The model was also trained on Hypersim, whose data licence is CC BY-SA 3.0. Nothing needs to change while
+  this is a personal project. Before selling anything, ask the authors to confirm. The near/far model is clearly Apache-2.0.
+- **Sparrow as the Pi detector, later?** If task 43 shows the current model is too slow or inaccurate on the Pi, a side-by-side test with Sparrow would
+  be a good next step. Say so if you want it planned.
+- Still open: do task 47 sooner (12-23; task 48 would fit right after it); task 46 sooner (12-22); SigLIP 2 for naming (12-13); a newer
+  Qwen in the comparison (12-20); stricter promotion rule after task 44 (12-19).
+
+### Sources
+- Repo (#104 branch at 69c9c3a): `claudeknows/distance.py` (`size_prior_metres`, `estimate_distances`, `check_distances`),
+  `claudeknows/detector.py` (`ClampBoundingBoxes` in the training transform).
+- arxiv.org and huggingface.co could not be opened from this session; papers are judged from search listings.
+- mono-nav-perception: https://github.com/kzz0101/mono-nav-perception
+- Masked Object Modeling (2401.03191): https://arxiv.org/html/2401.03191v2 ; MonoPRIO: https://arxiv.org/pdf/2605.14781
+- Sparrow: https://github.com/Solenvo/sparrow (README and MODEL_CARD.md read directly)
+- easydetect: https://pypi.org/project/easydetect/0.8.4/
+- Depth Anything V2 licence section: https://github.com/DepthAnything/Depth-Anything-V2#license ; metric models:
+  https://github.com/DepthAnything/Depth-Anything-V2/tree/main/metric_depth ; review of the metric pages' licences:
+  https://github.com/zspacelabs/bunsen/pull/1524 ; Hypersim data licence: https://github.com/apple/ml-hypersim
+
+## 2026-12-23
+
+**Summary.** One pull request is open, #102 (research 12-22), so I started from it. Tasks 29s and 37-46 still wait for the dev routine.
+Several papers from the last two months look at why "metres from one photo" goes wrong, and agree it is mostly **scale**: the shape
+is right but everything is too near or too far, because the model does not know the camera's lens. That made me re-check how
+`distance.py` uses the lens information, and I found **two faults in our own code by running it**: (1) the distance check throws the
+lens information away on import, so it has never been able to score the object-size estimate or the blend; (2) for an iPhone HEIC
+photo taken upright the size estimate comes out 25% too short. **New task 47** fixes both and measures, without switching it on, a
+lens correction for the depth model. No new permissively licensed detector or small metric depth model was found.
+
+### Recommendations
+
+**1. Use the camera's lens information correctly (new task 47).**
+- Fault 1, measured: `import_distance` re-saves each tape-measured photo through `objects._open_photo`, which drops the EXIF data.
+  I imported a JPG and a HEIC that both carried a 26 mm lens tag; `open_photo` on the imported copies gave `focal = None` for both.
+  So `distance check` scores only the depth model. The "object-size estimate" and "best blend" lines (tasks 21, 23l) can never
+  appear, and `BLEND_W` can never be chosen from Alex's photos. The upload cells are not affected: they open the original file.
+- Fault 2, measured: `focal_px_from_exif` uses `image.size[0]` as the long side. That holds for a JPG that is stored sideways with a
+  "turn me" tag, but `pillow-heif` turns HEIC photos upright while opening, so `size[0]` is then the short side. Same 4032x3024
+  picture, 26 mm: focal 2912 px as JPG, **2184 px as upright HEIC**. A JPG saved already upright has the same problem. In the
+  default 50/50 blend the shown metres are then about 13% too short. The test file was made with `pillow-heif` 1.9.0 (rotation
+  marker in the file plus EXIF orientation 6), not taken with a real iPhone.
+- Smaller point: "35 mm equivalent" is normally defined on the **diagonal** (43.27 mm; CIPA DCG-001), not the 36 mm width. For a 4:3
+  phone photo the current formula is 4% low. `f35 / 43.27 * hypot(w, h)` fixes this and fault 2 together, because the diagonal is
+  the same whichever way up the photo is. The EXIF standard itself does not say which definition a phone must use.
+- Lens correction for the depth model (report only): "Zoom In, Scale Out" (Nov 2026) finds Depth Anything V2 reads a zoomed photo
+  almost entirely as "moved closer" (0.95 on a scale where 1 is entirely). So its metres should be multiplied by
+  (real lens) / (lens it was trained with). The indoor model was trained on Hypersim, focal 886.81 px for 1024x768, or 1.155 x the
+  short side. By that arithmetic a 26 mm phone photo needs x0.87, 24 mm x0.80, and a 2x zoom x1.74.
+- Why only a report: this correction is **my inference** from those papers, not a published result for this model. "Zoom Breaks Metric
+  Depth" (Dec 2026) says geometric corrections are not a general fix and that this indoor model is already off without zoom.
+  Alex's tape-measured photos can settle it.
+- Expected gain: a distance check that finally tests all of the estimates; about 13% (upright HEIC) and 2% (other phone photos) of bias removed
+  from the shown metres. Near/far order does not change. Effort: ~60 lines + tests, no new dependency. Risk: low. Licence: own code;
+  Depth Anything V2 Small stays (Apache-2.0).
+- How: see task 47. The lens value goes in `distances.json`, not in the image file, so saved photos and gold-set hashes stay the same.
+
+### Considered but not recommended
+- **Depth Anything 3 Metric-Large (Apache-2.0):** most accurate single-photo model in an October 2026 Jetson benchmark, but 0.35B
+  parameters and Alex chose V2 Small. Fix our own scale first.
+- **Training-free open-world detection (CAVE, NeurIPS 2026):** detects unknown things and learns new ones without training, close to
+  our discovery idea. I found no public code or licence, and could not read the results.
+- **Correcting digital zoom from EXIF:** phones disagree. Pixels are reported to store the unzoomed lens, iPhones may store the zoomed
+  one. Task 47 only counts zoomed photos.
+- **YOLO27 / YOLO27-Depth:** no weights or licence announced in what I found. **RF-DETR 1.13 (4 Dec):** Nano-Large stay Apache-2.0; no reason to change
+  Alex's detector.
+
+### For Alex to decide
+- **Do task 47 sooner?** It is last in the list, behind eleven others, but it is about your main priority (how far away) and is
+  small. If you agree, tell the dev routine to do it next. (The 12-22 question about task 46 is the same kind of choice.)
+- Still open from earlier: SigLIP 2 for naming (12-13); a newer Qwen in the comparison (12-20); stricter promotion rule after task 44 (12-19).
+
+### Sources
+- Repo (branch of #102): `claudeknows/distance.py` (`open_photo`, `focal_px_from_exif`, `check_distances`),
+  `claudeknows/detection_data.py` (`import_distance`), `claudeknows/objects.py` (`_open_photo`).
+- arXiv could not be opened from this session; paper details come from search listings, not from reading the full papers.
+- What the Averages Hide (Nov 2026; after a scale correction 98.3% of images no longer fail): https://arxiv.org/abs/2611.20518
+- Zoom In, Scale Out (Nov 2026): https://arxiv.org/abs/2611.17903
+- Zoom Breaks Metric Depth (Dec 2026; 7-32% of 5,000 phone photos zoomed): https://arxiv.org/abs/2612.32398
+- Jetson depth benchmark (Oct 2026): https://arxiv.org/abs/2610.27199
+- Hypersim camera values in the Depth Anything V2 training code:
+  https://github.com/DepthAnything/Depth-Anything-V2/blob/main/metric_depth/dataset/hypersim.py
+- 35 mm equivalent and CIPA DCG-001: https://en.wikipedia.org/wiki/35_mm_equivalent_focal_length ; EXIF gives no directive:
+  https://exiftool.org/forum/index.php?msg=72512
+- pillow-heif orientation: https://pillow-heif.readthedocs.io/en/latest/workaround-orientation.html
+- CAVE: https://neurips.cc/virtual/2026/poster/153266 ; YOLO27: https://roboflow.com/blog/what-is-yolo27 ;
+  RF-DETR: https://roboflow.com/blog/computer-vision-python-packages
+
+## 2026-12-22
+
+**Summary.** No pull requests are open: everything up to #101 is in `main`, so I started from `main`. Tasks 29s and 37-45 still wait
+for the dev routine. Two things changed since 12-20. (1) **#101 made task 45 partly out of date.** After the first answers (guesser
+right 9 of 19, Qwen 6 of 18) Alex chose to keep the guesser's name first and let Qwen only write the question, so I **simplified
+task 45**. (2) Those answers are the first real measurement of the **guesser**, and it is right about half the time, so today I
+looked at how it names things. Two concrete weak spots in our own code: names Alex types are never added to the list it guesses
+from, and the "closest internet photos" vote hardly cares how close a photo is. **New task 46** fixes the first and measures the second on the
+answers Alex has already given. The searches found no new permissively licensed detector or metric depth model.
+
+### Recommendations
+
+**1. Better names from the guesser, measured on Alex's answers (new task 46).**
+- What: (a) add the names in the object memory to the guesser's name list. (b) An optional `sharpness` for `library.photo_match`, off by
+  default. (c) A replay report that re-runs the guesser on the fingerprints Alex has already named: first name right, right name in
+  the first 3, and true name not in the list at all, for today's setting and the sharper ones.
+- Why here: `photo_match` adds up raw similarities of the 10 nearest photos. Similarities sit close together, so ten so-so photos
+  beat two excellent ones. I ran the real function on made-up numbers: two "mug" photos at 0.90 and 0.88 got 27.1%, three "vase"
+  photos at about 0.61 got 27.9%, so it said vase. With the exponential weight at sharpness 10, mug gets 82%. It also means the photo side
+  gives small, flat percentages, so in the 50/50 mix a confident name match nearly always wins. Tip-Adapter (ECCV 2022) uses this
+  weight, `exp(-beta * (1 - similarity))`, to mix labelled photos with name matching, with no training.
+- Expected gain: unknown until the replay runs; that is why (b) is off by default. For scale: Tip-Adapter gained 1.7 points on ImageNet with 16
+  photos per class (60.3% to 62.0%). The "not in the list" count may matter more: no setting can fix a missing name.
+- Effort: ~80 lines + tests, no new dependency. Risk: low; only the longer name list changes what Alex sees. Licence: own code from a
+  published formula. Do not copy the Tip-Adapter repo; I could not confirm its licence.
+- How: see task 46. The replay must use the list **without** Alex's typed names, otherwise it is given the answers.
+
+**2. Simpler task 45 (refinement of an unchecked task).**
+- Asking every model twice made sense when Qwen's pick reached the quiz. Now it is only recorded, so the order check runs only if
+  Qwen is allowed to choose again. The planned `shown` field is dropped, because `guesses[0]` in the answers log already holds it.
+- The paired report stays, because 9/19 against 6/18 is too little to conclude that Qwen is worse. If the two disagreed only 3 times
+  and the guesser won all 3, chance alone would do that 1 time in 4 (exact sign test, p = 0.25); with more disagreements it is even
+  less clear. Keeping the simpler setup is still the sensible default. The totals also differ (19 and 18): `pick_accuracy` leaves out
+  questions where a model gave no usable pick, so the new report counts those.
+
+### Considered but not recommended
+- **More prompt wordings averaged together for the names:** no evidence found that it helps SigLIP on home objects; the replay
+  report can test it later.
+- **Padding crops to a square instead of squashing them (SigLIP's default is to squash):** could help long thin objects, but I found no
+  measurement, and it would change every stored fingerprint, so memory and library would need rebuilding.
+- **DualMem (May 2026, SigLIP memory for telling unknown objects apart):** close to our object memory, but it needs a labelled
+  calibration set we do not have. Task 39's margin rule is the simpler first step.
+- **Accepting near-synonyms ("cup" for "mug") as right:** papers agree exact matching is too strict, but softer scoring can also
+  mislead. Showing "right name in the first 3" is the simple version.
+- **New detectors / depth models:** RF-DETR Nano-Large and D-FINE stay the Apache-2.0 options (RF-DETR XL/2XL have their own licence); Apple
+  Depth Pro 2 is research-only.
+
+### For Alex to decide
+- **Move task 46 up the list?** It is last, behind ten others. If better morning-quiz guesses matter most to you now, tell the dev
+  routine to do it next.
+- Still open from earlier: SigLIP 2 for naming (12-13; task 46's report would give a fair way to test it); a newer Qwen in the
+  comparison (12-20); stricter promotion rule after task 44 (12-19).
+
+### Sources
+- Repo (`main` at 9f6d91b): `claudeknows/library.py` (`photo_match`, `combine`), `claudeknows/discover.py` (`vocabulary`,
+  `guess_names`), `claudeknows/daily.py` (`pick_accuracy`, `answer`), `claudeknows/language.py` (`CHOOSE`, `ask`), commit ab4eccc.
+- arXiv could not be opened from this session; paper details below come from search listings, not from reading the full papers.
+- Tip-Adapter (ECCV 2022): https://arxiv.org/abs/2207.09519 ; https://github.com/gaopengcuhk/Tip-Adapter
+- DualMem (2026): https://arxiv.org/abs/2605.23634
+- SigLIP on photos from real homes (Dollar Street, about 50-52% wrong with names only, so half right is not unusual; different
+  photos and names from ours): https://openaccess.thecvf.com/content/CVPR2026F/supplemental/Wang_Scaling_Pre-training_to_CVPRF_2026_supplemental.pdf
+- SigLIP squash preprocessing: https://mintlify.com/mlfoundations/open_clip/usage/image-preprocessing
+- Exact matching is too strict for open-ended names: https://arxiv.org/html/2504.05457v1
+- Detectors: https://rfdetr.roboflow.com/latest/ ; https://blog.jetbrains.com/pycharm/2026/07/best-object-detection-models-for-machine-learning-in-2026/
+- Depth: https://huggingface.co/apple/DepthPro2-S ; https://huggingface.co/depth-anything/Depth-Anything-V2-Small
+
 ## 2026-12-20
 
 **Summary.** Eight pull requests are open. The newest, #97 (research 12-19), already contains #96 and the earlier ones; main also
