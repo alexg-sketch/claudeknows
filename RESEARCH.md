@@ -5,7 +5,7 @@ Daily notes from the research advisor. The dev routine reads the roadmap tasks t
 
 ## 2026-12-27
 
-**Summary.** Eight pull requests are open. I started from #108 (research 12-26), which contains #102 to #107. The two newer ones, #109 (chat page) and
+**Summary.** Nine pull requests are open. I started from #108 (research 12-26), which contains #102 to #107. The two newer ones, #109 (chat page) and
 #110 (look inside Qwen), are separate and only add new files. Thirteen tasks (38-50) wait for the dev routine, so I add **no new
 task** and instead re-checked the next one in line, **task 38** (teach new things with the main training recipe), against the code as it
 is after task 37. My 12-15 plan had four faults, one of them my own bad advice about testing. **Task 38 is corrected.** No new detector or
