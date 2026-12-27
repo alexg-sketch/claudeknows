@@ -3,6 +3,70 @@
 Daily notes from the research advisor. The dev routine reads the roadmap tasks tagged
 `[research YYYY-MM-DD]`; this file holds the reasoning and sources behind them.
 
+## 2026-12-27
+
+**Summary.** Eight pull requests are open. I started from #108 (research 12-26), which contains #102 to #107. The two newer ones, #109 (chat page) and
+#110 (look inside Qwen), are separate and only add new files. Thirteen tasks (38-50) wait for the dev routine, so I add **no new
+task** and instead re-checked the next one in line, **task 38** (teach new things with the main training recipe), against the code as it
+is after task 37. My 12-15 plan had four faults, one of them my own bad advice about testing. **Task 38 is corrected.** No new detector or
+metres model worth switching to was found.
+
+### Recommendations
+
+**1. Correct the plan for task 38 before it is built.**
+- Fault 1, the test would flatter itself: I had said to use the new things' held-back day to choose the best training round. The same photos then
+  give the score shown to Alex, and that score decides whether a new thing gets a strict cut-off. Simulated with our real `average_precision`,
+  12 rounds of identical true quality:
+
+  | Held-back photos | Score of one round | Score of the "best of 12" |
+  | --- | --- | --- |
+  | 8 | 0.56 | 0.82 |
+  | 16 | 0.55 | 0.75 |
+
+  This is the worst case (every round's luck independent). Real rounds resemble each other, so the real effect is smaller.
+- Fault 2, last week's run comes back: the plan keeps the resume file after a finished run. The file's settings do not say which photos or objects it
+  was made with. I ran `train_detector` twice with different photos of the same number: the second run trained **zero rounds** and returned exactly
+  the first run's model. With a different number of photos it would start fresh, so this would strike only sometimes.
+- Fault 3, crash and blind spot: `predict_samples` has no class list. With a fourth object it stops with `IndexError`, and `mean_ap` averages only
+  the three originals (a perfect "mug" finder scores "None"). Both reproduced.
+- Fault 4, written before task 37: the plan did not mention the painted-over "unsure" spots, so following it literally would drop them.
+- Smaller point, from arithmetic: 30 new + 100 original photos in batches of 4 is ~33 steps per round, ~400 in 12 rounds. The main recipe's 200
+  warm-up steps would be half the training. The task now says at most 10%.
+- The new plan: no validation photos, a fixed number of rounds with the learning rate falling to near zero, keep the last round. The held-back day stays a
+  pure test; the gold set still guards bottles, keys and shoes. Why not hold back a third group? With ~30 photos on 2 days, one day is already the
+  test, and the other day's photos look too alike to judge by.
+- What this gives up: early stopping, so a run always takes all its rounds and could overfit slightly. Today's code has the same limit. Revisit when things have 3+ days.
+- Evidence outside our code: a 2026 paper reviewing a gesture-recognition study makes the same point about picking the best round on test photos. For forgetting,
+  an ICML 2025 paper on our detector type (Faster R-CNN) finds it sits mostly in the final naming layer, not the box-drawing part. That supports task 37's
+  replay of real labelled photos; it does not call for more work now.
+- Expected gain: honest scores for Alex's own things and no silent repeat of an old model. No accuracy gain promised. Effort: about the same as before.
+  Risk: low. Licence: own code. I tested the faults, not the new plan, which is not built yet.
+- How: see task 38. Task 49 is still best done before the first real grow run.
+
+### Considered but not recommended
+- **NSGP-RePRE (ICML 2025, code public):** stores "typical" features per object against forgetting. No licence stated on its page, and it needs old versions of
+  PyTorch and MMDetection.
+- **NoIn-Det / COVD (NeurIPS 2026):** adds new concepts to an open-vocabulary detector without replaying old photos. Close to our
+  idea, but I could not confirm public code or a licence, and it is far heavier than our detector.
+- **RePDepth (Dec 2026, MIT code):** a metres model with only 2-6.5M parameters. Trained on NYUv2 (indoor) and KITTI (driving); I could not
+  confirm released weights, and those datasets' own terms need checking. Interesting for the Pi later.
+- **ECAD (Aug 2026):** finding "things" beyond typical objects. I found no code or licence.
+- **New detectors:** no December release of RF-DETR, D-FINE or DEIM turned up in the searches.
+
+### For Alex to decide
+- Nothing new. Still open: do 47 and 48 sooner (12-23, 12-24), then 50 (12-26); wait with the first real grow run until 49 (12-25); task 46 sooner (12-22);
+  licence of the metres model before selling (12-26); Sparrow for the Pi (12-24); SigLIP 2 for naming (12-13); a newer Qwen in the comparison
+  (12-20); stricter promotion rule after task 44 (12-19).
+
+### Sources
+- Repo (#108 branch at 318c61b): `claudeknows/grow.py` (`grow`, `train`, `split_frames`, `score`), `claudeknows/detector.py` (`train_detector`,
+  `predict_samples`, `mean_ap`, `detect`), `claudeknows/detection_data.py` (`DetectionDataset`, `paint_mask`).
+- arxiv.org could not be opened from this session; papers are judged from search results, not read in full.
+- Choosing the best round on test photos: https://arxiv.org/abs/2604.14161
+- Where forgetting sits in Faster R-CNN: https://arxiv.org/abs/2502.05540 ; code (page read): https://github.com/fanrena/NSGP-RePRE
+- COVD: https://arxiv.org/abs/2605.27116 ; ECAD: https://arxiv.org/abs/2608.06841
+- RePDepth: https://arxiv.org/abs/2612.10082 ; repo page read: https://github.com/Kai-Yin-UoA/RePDepth
+
 ## 2026-12-26
 
 **Summary.** Six pull requests are open. The newest, #107 (dev 12-25, task 37), already contains #102 to #106, so I started from it.
