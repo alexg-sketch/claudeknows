@@ -1,11 +1,23 @@
-# Qwen chat page
+# Chat page (Qwen and OLMoE)
 
 A clean chat page for the abliterated Qwen2.5-1.5B model
 (`clinicalbuckets123/Qwen2.5-1.5B-Instruct-abliterated`). Replies appear word by word, chats are
 saved in your browser, and there's a Stop button, Try again, Copy, and a Settings panel
 (instructions for the model, creativity, reply length). Light and dark mode follow your computer.
 
-## On your Windows laptop
+## Your OLMoE model
+
+The same page also works with your abliterated OLMoE
+(`clinicalbuckets123/OLMoE-1B-7B-0125-Instruct-abliterated`). It is much bigger than Qwen (about 14 GB),
+so **use Colab**: open `notebooks/olmoe_chat.ipynb`, set a **T4 GPU** runtime, check the `HF_TOKEN`
+secret has Notebook access, then **Run all** and click **Open OLMoE chat** at the bottom. The download
+takes a few minutes the first time each Colab session.
+
+On a computer with 16 GB of memory or more you can instead start **`Start OLMoE chat.bat`** (or
+`python server.py --model olmoe`). It warns you first if the computer has too little memory. Expect it to
+be slow on a CPU. OLMoE chats are saved separately from Qwen chats.
+
+## On your Windows laptop (Qwen)
 
 1. You need Python 3.10 or newer. If you don't have it: https://www.python.org/downloads/ and tick
    **"Add python.exe to PATH"** in the installer.
