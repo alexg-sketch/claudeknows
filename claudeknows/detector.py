@@ -10,6 +10,7 @@ tests use `pretrained=False`).
     python -m claudeknows.detector report --root data/detection --checkpoint detector.pt
 """
 import argparse
+import hashlib
 import math
 import os
 import random
@@ -337,10 +338,10 @@ def _seed_worker(worker_id):
 
 # ---------------------------------------------------------------- training
 
-def mean_ap(model, samples, min_score=0.05):
-    """Mean over objects of AP@0.5 on `samples` (objects with no boxes are skipped); None if no boxes."""
-    results = predict_samples(model, samples, min_score)
-    return _mean([average_precision(results, c) for c in OBJECT_NAMES])
+def mean_ap(model, samples, min_score=0.05, classes=OBJECT_NAMES):
+    """Mean over `classes` of AP@0.5 on `samples` (objects with no boxes are skipped); None if no boxes."""
+    results = predict_samples(model, samples, min_score, classes=classes)
+    return _mean([average_precision(results, c) for c in classes])
 
 
 def lr_factor(it, total, warmup):
@@ -408,7 +409,7 @@ def train_detector(train_samples, epochs=10, batch_size=4, lr=None, pretrained=T
                    zoom_crop_p=0.0, ema_decay=0.0, resume_path=None, workers=0,
                    gold=None, init_state=None, keep_resume=False, degrade_p=0.0,
                    cooldown_epochs=0, rfs_thresh=0.0, paste_balance=False, hide_p=0.0,
-                   paint_ignored=False):
+                   paint_ignored=False, classes=OBJECT_NAMES, image_size=IMAGE_SIZE):
     """Train on samples from `scan_detection`. Returns (model, history of train loss).
 
     Recipe (RESEARCH.md): SGD with lr 0.005 x batch/8 unless `lr` is given, linear
@@ -450,7 +451,11 @@ def train_detector(train_samples, epochs=10, batch_size=4, lr=None, pretrained=T
     `paint_ignored` (task 29s): paint Open Images' small/grouped unlabelled objects over with the
     photo's mean colour before any other change, so they are not taught as background; photos
     that would be painted over 30% are left out. Training photos only.
+    `classes`, `image_size` (task 38): the objects to learn, in label order, and the (shortest,
+    longest) photo side; the defaults are the three original objects and `IMAGE_SIZE`. With other
+    classes the resume file also remembers which objects and photos it was made with.
     """
+    classes = tuple(classes)
     if gold:
         from .gold import assert_no_gold
         assert_no_gold(list(train_samples) + list(val_samples or []) + list(negatives or []), gold)
@@ -459,21 +464,22 @@ def train_detector(train_samples, epochs=10, batch_size=4, lr=None, pretrained=T
     torch.manual_seed(seed)
     device = device or ("cuda" if torch.cuda.is_available() else "cpu")
     lr = 0.005 * batch_size / 8 if lr is None else lr
-    model = build_detector(pretrained=pretrained)
+    model = build_detector(num_objects=len(classes), pretrained=pretrained, min_size=image_size[0],
+                           max_size=image_size[1])
     if init_state is not None:
         model.load_state_dict(init_state)
     model = model.to(device)
-    paste = (CompositePaste(crop_pool(train_samples), composite, seed=seed, balance=paste_balance)
+    paste = (CompositePaste(crop_pool(train_samples, classes), composite, seed=seed, balance=paste_balance)
              if composite > 0 else None)
     if paste_balance:
         if paste is None:
             log("--paste-balance does nothing without --composite: no objects are pasted")
         else:
-            sizes = ", ".join(f"{k} {v}" for k, v in paste.pool_sizes().items())
+            sizes = ", ".join(f"{k} {v}" for k, v in paste.pool_sizes(classes).items())
             log(f"paste pool: {sizes or 'empty'} crops (each object picked equally often)")
     rfs = None
     if rfs_thresh > 0:
-        factors, rfs = repeat_factors(train_samples, rfs_thresh)
+        factors, rfs = repeat_factors(train_samples, rfs_thresh, classes)
         log(format_repeat_factors(rfs))
     transform = train_transform(paste, rot_degrees, rot90_p, zoom_p=zoom_crop_p, seed=seed,
                                 degrade_p=degrade_p, hide_p=hide_p, log=log)
@@ -485,7 +491,8 @@ def train_detector(train_samples, epochs=10, batch_size=4, lr=None, pretrained=T
     def epoch_loader():
         extra = rng.sample(negatives, n_neg) if n_neg else []
         photos = repeat_epoch(train_samples, factors, rng) if rfs is not None else list(train_samples)
-        ds = DetectionDataset(photos + extra, transform=transform, paint_ignored=paint_ignored)
+        ds = DetectionDataset(photos + extra, classes=classes, transform=transform,
+                              paint_ignored=paint_ignored)
         return DataLoader(ds, batch_size=batch_size, shuffle=True, collate_fn=collate,
                           num_workers=workers, worker_init_fn=_seed_worker if workers else None,
                           pin_memory=pin)
@@ -523,6 +530,13 @@ def train_detector(train_samples, epochs=10, batch_size=4, lr=None, pretrained=T
         settings["hide_p"] = hide_p
     if paint_ignored:  # task 29s; only added when used, so older resume files still match
         settings["paint_ignored"] = True
+    if classes != tuple(OBJECT_NAMES):  # task 38; only added when used, so older resume files still match
+        settings["classes"] = list(classes)
+        # paths only: replay boxes can differ a little between GPU types
+        settings["photos"] = hashlib.sha256(
+            "\n".join(sorted(str(s.path) for s in train_samples)).encode()).hexdigest()
+    if tuple(image_size) != IMAGE_SIZE:
+        settings["image_size"] = [int(x) for x in image_size]
     best_step = 0  # optimiser steps done at the end of the best epoch (its learning rate)
     phase, cool_done, cool = "main", 0, None
     cool_sched_state = None
@@ -607,7 +621,7 @@ def train_detector(train_samples, epochs=10, batch_size=4, lr=None, pretrained=T
                 for k, t in (ema.module if ema is not None else model).state_dict().items()}
 
     def validate():
-        v = mean_ap(ema.module if ema is not None else model, val_samples)
+        v = mean_ap(ema.module if ema is not None else model, val_samples, classes=classes)
         return 0.0 if v is None else v
 
     stopped = False
@@ -702,9 +716,9 @@ def _cooldown_plan(epochs, best_state, best_epoch, factor, best, has_val, log):
     return plan
 
 
-def save_detector(model, path, history=(), extra=None):
+def save_detector(model, path, history=(), extra=None, classes=OBJECT_NAMES):
     t = model.transform
-    torch.save({"state_dict": model.state_dict(), "classes": list(OBJECT_NAMES),
+    torch.save({"state_dict": model.state_dict(), "classes": list(classes),
                 "history": list(history), "image_size": [int(t.min_size[0]), int(t.max_size)],
                 **(extra or {})}, path)
 
@@ -887,18 +901,20 @@ def average_precision(images, label, keep=lambda box, sample: True, iou_thresh=0
     return ap
 
 
-def predict_samples(model, samples, min_score=0.05, tta=None, stress=False, hidden=False):
+def predict_samples(model, samples, min_score=0.05, tta=None, stress=False, hidden=False,
+                    classes=OBJECT_NAMES):
     """Run the detector on test samples. Returns [(sample, gt, preds)] for `average_precision`.
 
     `tta` is None (plain), "flip" (original + mirror + 1.3x) or "tiles" (also 4 tiles).
     `stress`: score a fixed motion-blurred copy of each photo instead (`stress_image`).
-    `hidden`: score a fixed "partly hidden" copy instead (`hidden_image`, task 29n)."""
+    `hidden`: score a fixed "partly hidden" copy instead (`hidden_image`, task 29n).
+    `classes`: the model's own object list, in label order (a grown model has more than three)."""
     out = []
     for i, s in enumerate(samples):
         with Image.open(s.path) as raw:
             im = stress_image(raw, i) if stress else hidden_image(raw, s.boxes, i) if hidden else raw
-            found = (detect_tta(model, im, min_score=min_score, tiles=(tta == "tiles"))
-                     if tta else detect(model, im, min_score=min_score))
+            found = (detect_tta(model, im, classes, min_score=min_score, tiles=(tta == "tiles"))
+                     if tta else detect(model, im, classes, min_score=min_score))
         out.append((s, list(s.boxes), [(f["label"], f["score"], f["box"]) for f in found]))
     return out
 
@@ -1104,7 +1120,7 @@ def ignored_summary(samples, classes=OBJECT_NAMES):
 def best_thresholds(model, val_samples, classes=OBJECT_NAMES):
     """Score cut-off per object with the best F1 on VALIDATION photos only (never test/gold).
     Returns {object: cut-off}; objects with fewer than 20 validation boxes keep 0.5."""
-    images = predict_samples(model, val_samples, 0.05)
+    images = predict_samples(model, val_samples, 0.05, classes=classes)
     return {k: v["cutoff"] for k, v in cutoff_table(images, classes).items()}
 
 
@@ -1605,7 +1621,7 @@ def compare_checkpoints(a_path, b_path, val, test, classes=OBJECT_NAMES, change=
     def pred(which, samples, **kw):  # each (model, photos, view) is predicted once
         key = (which, id(samples), tuple(sorted(kw.items())))
         if key not in cache:
-            cache[key] = predict_samples(a if which == "a" else b, samples, **kw)
+            cache[key] = predict_samples(a if which == "a" else b, samples, classes=classes, **kw)
         return cache[key]
 
     def ab(samples, keep=_any_box, **kw):

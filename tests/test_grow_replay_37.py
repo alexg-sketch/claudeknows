@@ -7,7 +7,7 @@ import torch
 from PIL import Image
 
 from claudeknows import grow, loop
-from claudeknows.detection_data import scan_detection
+from claudeknows.detection_data import DetectionDataset, scan_detection
 from claudeknows.detector import build_detector
 from claudeknows.memory import ObjectMemory
 
@@ -105,19 +105,21 @@ def test_unsure_box_mostly_under_a_label_is_not_painted():
     assert grow.paint_boxes(samples, {"a": [under]}) == {}
 
 
-def test_painting_changes_only_the_grown_box_and_follows_the_mirror(tmp_path):
-    p = tmp_path / "a.png"
-    _noise(p, 3, (100, 100))
+def test_painting_changes_only_the_grown_box(tmp_path):
+    p = str(tmp_path / "a.png")
+    _noise(tmp_path / "a.png", 3, (100, 100))
     label, box = [("lamp", (0.0, 0.0, 0.2, 0.2))], (0.5, 0.4, 0.8, 0.6)
-    plain, tg = grow._tensor(p, label, ["lamp"], False)
-    painted, tg2 = grow._tensor(p, label, ["lamp"], False, [box])
-    assert torch.equal(tg["boxes"], tg2["boxes"]) and len(tg2["labels"]) == 1
+
+    def load(unsure):
+        return DetectionDataset(grow.det_samples([(p, label)], unsure), ["lamp"], paint_ignored=True)[0]
+    plain, tg = load({})
+    painted, tg2 = load({p: [box]})
+    assert torch.equal(tg["boxes"], tg2["boxes"]) and tg2["labels"].tolist() == [1]
     changed = (plain != painted).any(0)
     allowed = torch.zeros(100, 100, dtype=torch.bool)
     allowed[37:63, 46:84] = True  # 10% of 30 px and 20 px per side, rounded outwards
     assert not changed[~allowed].any() and changed[40:60, 50:80].float().mean() > 0.95
     assert torch.allclose(painted[:, 50, 60], plain.mean((1, 2)))
-    assert torch.equal(grow._tensor(p, label, ["lamp"], True, [box])[0], painted.flip(-1))
 
 
 def _grow(tmp_path, models, monkeypatch, thresholds=None):

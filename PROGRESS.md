@@ -1,5 +1,54 @@
 # Progress log
 
+## 2026-12-28
+**This includes everything from PRs #102, #103, #104, #105, #106, #107, #108, #109, #110, #111, #112, #113 and #114** (all 13
+open pull requests). Merging this one is enough; the others will close automatically. Today's branch started from #114 (research
+12-28), which already contains the detector and research work and the latest `main`. I then merged in your four chat and
+language-model PRs (#109, #110, #112, #113). `main` has all the code the roadmap marks as done up to 29r and tasks 30-35; 29s,
+37 and today's 38 come in with this PR.
+
+**Done: task 38, learning new things now uses the main training recipe**
+- Why: the "grow" notebook (which teaches the detector things you have named) had its own, simpler training code. It only
+  mirrored photos, and if Colab disconnected, everything was lost.
+- **Same training as the main detector now:** photos are also turned, zoomed, shifted and recoloured, the learning speed
+  starts gently and then falls, and it uses the GPU's faster mode. It still starts from your current model, still practises on
+  the original photos and still paints over spots it is unsure about (task 37).
+- **It survives a disconnect.** Progress is saved in Drive after every round (`my_things/resume.pt`); "Run all" continues from
+  there. The file is deleted once the new model is saved. If the photos or the list of objects changed, it starts fresh, so
+  last week's run is never handed back as a new one.
+- **Honest scores:** the photos held back for testing (each new thing's most recent day) are never used in training, not even to
+  pick the best round. It keeps the last round.
+- The scoring code now also works for models with more than three objects (before, it crashed on the fourth).
+- **One side effect:** the main recipe leaves out a photo if more than 30% of it would be painted over. This now also applies to
+  photos of your new things. The log says how many were skipped.
+- The normal detector's training did not change: I trained the old and new code on the same photos and got exactly the same
+  model. The rule for replacing a model (gold set) did not change either.
+- **Not known yet:** whether new things are recognised better. That needs a real grow run on Colab.
+
+**Also changed: your four chat/language-model notebooks (#109, #110, #112, #113)**
+- This project has a rule, checked by a test: if downloading code or installing libraries fails, "Run all" must stop with a clear
+  message. Those notebooks did not follow it, so two tests failed after merging. I added the same small helper to
+  them; nothing else in them changed. I have not run them on Colab.
+
+- Tests: 9 new, 1 rewritten, 1 adjusted. The full suite passes (366 passed, 2 skipped).
+
+**Next**
+- 39 (check automatic matches in the quiz), then 40-50 in roadmap order, unless you choose otherwise below.
+
+**For Alex to decide**
+- **Do tasks 47 and 48 next?** They fix faults in the distance estimates (upright iPhone photos come out about 13% too close;
+  objects cut off by the photo edge get a wrong distance). They are about your main priority, so I would do them before 39. Say
+  "do 47 and 48 first" if you agree; otherwise I keep the roadmap order.
+- **Wait with the first real grow run until task 49 is done?** I would (same advice as 12-25): until then a named thing can be
+  visible in a training photo without a box, and is taught as "nothing here".
+- **#109, #110, #112 and #113 are included because of your "one PR covers everything" rule.** If you do not want one of them in
+  `main`, say so before merging.
+- Still open from earlier: "use the credits file" for the photographer split (12-18), SigLIP 2 for naming objects
+  (research 12-13).
+
+Authorship check (`git log --format='%h %an <%ae> | %cn <%ce> | %s'` on `main` and this branch): all commits by Claude
+(noreply@anthropic.com) or Alex (alexg-sketch, merged on GitHub).
+
 ## 2026-12-25
 **This includes everything from PRs #102, #103, #104, #105 and #106.** Merging this one is enough; the others will close
 automatically. Today's branch started from #106 (research 12-25), which already contains the other four and the latest

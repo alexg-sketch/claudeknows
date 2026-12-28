@@ -14,7 +14,10 @@ Safety rules (same spirit as the learning loop):
   real labelled photos from the frozen training set in Drive (task 29d), plus the
   original objects the current model finds confidently in the new photos. Ones it
   is unsure about are painted over, so they are not learned as "nothing here".
-- Each new object's photos from its most recent day are held back as a test.
+- It trains with the main recipe (`detector.train_detector`, task 38) and continues after a
+  disconnect (`my_things/resume.pt`).
+- Each new object's photos from its most recent day are held back as a test; training never
+  sees them, not even to choose the best epoch.
 - A new version replaces my_things.pt only if it scores no worse than the
   current model on the gold set (the original objects) by more than a small
   margin. Every version is kept, dated.
@@ -24,14 +27,13 @@ import random
 import shutil
 import time
 from pathlib import Path
-from types import SimpleNamespace
 
-import numpy as np
 import torch
 from PIL import Image
+from torchvision.ops import FrozenBatchNorm2d
 
-from .detection_data import paint_mask
-from .detector import average_precision, build_detector, detect, load_detector
+from .detection_data import FOLDERS, TOGETHER, DetSample
+from .detector import average_precision, build_detector, detect, load_detector, train_detector
 from .discover import KNOWN, plain
 from .memory import clean_name
 from .objects import OBJECT_NAMES
@@ -215,58 +217,37 @@ def expand_head(model, base_state, base_classes, classes):
     return model
 
 
-def _tensor(path, boxes, classes, flip, paint=()):
-    """Image tensor + target. `paint`: boxes filled with the photo's mean colour (grown 10%)."""
-    with Image.open(path) as im:
-        im = im.convert("RGB")
-    w, h = im.size
-    t = torch.from_numpy(np.asarray(im, dtype=np.float32) / 255.0).permute(2, 0, 1)
-    if paint:
-        mask, n = paint_mask(SimpleNamespace(boxes=boxes, ignore=paint), w, h)
-        if n:
-            t = torch.where(torch.from_numpy(mask), t.mean((1, 2), keepdim=True), t)
-    b = torch.tensor([[x0 * w, y0 * h, x1 * w, y1 * h] for _, (x0, y0, x1, y1) in boxes],
-                     dtype=torch.float32).reshape(-1, 4)
-    if flip:
-        t = t.flip(-1)
-        b = torch.stack([w - b[:, 2], b[:, 1], w - b[:, 0], b[:, 3]], 1) if len(b) else b
-    labels = torch.tensor([classes.index(c) + 1 for c, _ in boxes], dtype=torch.int64)
-    return t, {"boxes": b, "labels": labels}
-
-
-def train(model, samples, classes, epochs=12, batch_size=4, lr=0.005, device=None, seed=0,
-          max_batches=None, log=print, unsure=None):
-    """Plain fine-tuning: SGD + cosine decay, random mirror. Returns per-epoch mean loss.
-    `unsure`: {path: [boxes]} to paint over (see `add_replay`)."""
+def det_samples(samples, unsure=None):
+    """[(path, boxes)] as DetSamples for `train_detector`; `unsure` boxes become `ignore` (painted)."""
     unsure = unsure or {}
-    device = device or ("cuda" if torch.cuda.is_available() else "cpu")
-    model.to(device).train()
-    params = [p for p in model.parameters() if p.requires_grad]
-    opt = torch.optim.SGD(params, lr=lr, momentum=0.9, weight_decay=1e-4)
-    steps = max(1, epochs * -(-len(samples) // batch_size))
-    sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, steps)
-    rng = random.Random(seed)
-    history = []
-    for ep in range(epochs):
-        order = list(samples)
-        rng.shuffle(order)
-        losses = []
-        for b, i in enumerate(range(0, len(order), batch_size)):
-            if max_batches is not None and b >= max_batches:
-                break
-            batch = [_tensor(p, bx, classes, rng.random() < 0.5, unsure.get(p, ())) for p, bx in order[i:i + batch_size]]
-            imgs = [t.to(device) for t, _ in batch]
-            tgts = [{k: v.to(device) for k, v in tg.items()} for _, tg in batch]
-            loss = sum(model(imgs, tgts).values())
-            opt.zero_grad()
-            loss.backward()
-            torch.nn.utils.clip_grad_norm_(params, 10.0)
-            opt.step()
-            sched.step()
-            losses.append(float(loss.detach()))
-        history.append(float(np.mean(losses)) if losses else 0.0)
-        log(f"  epoch {ep + 1}/{epochs}: loss {history[-1]:.3f}")
-    return model.eval(), history
+    return [DetSample(path=Path(p), label=FOLDERS.index(TOGETHER), source="own", group=str(p), folder=TOGETHER,
+                      boxes=tuple(boxes), by="grow", ignore=tuple(unsure.get(p, ()))) for p, boxes in samples]
+
+
+def train(model, samples, classes, epochs=12, batch_size=4, lr=None, device=None, seed=0,
+          max_batches=None, log=print, unsure=None, resume_path=None):
+    """Task 38: train with the main recipe (`detector.train_detector`), starting from `model`'s weights.
+
+    Returns (trained model, per-epoch mean loss); `model` itself is not changed. `unsure`:
+    {path: [boxes]} to paint over (see `add_replay`). `lr` None = the main recipe's rate.
+    `resume_path`: progress is saved there after every epoch and kept after a normal finish; the
+    caller deletes it once the model is saved.
+    There are no validation photos on purpose: choosing the best epoch on the held-back day would
+    make its score too good, so the last epoch is kept. Warm-up is at most 10% of the steps,
+    because a small run has only a few hundred."""
+    data = det_samples(samples, unsure)
+    per_epoch = -(-len(data) // batch_size)
+    if max_batches is not None:
+        per_epoch = min(per_epoch, max_batches)
+    # COCO-pretrained detectors have frozen batch norm: rebuild the same kind as `model`
+    frozen = any(isinstance(m, FrozenBatchNorm2d) for m in model.modules())
+    t = model.transform
+    trained, history = train_detector(
+        data, epochs=epochs, batch_size=batch_size, lr=lr, pretrained=frozen, max_batches=max_batches,
+        device=device, log=log, seed=seed, val_samples=None, warmup=min(200, epochs * per_epoch // 10),
+        init_state=model.state_dict(), resume_path=str(resume_path) if resume_path else None,
+        keep_resume=True, paint_ignored=True, classes=classes, image_size=(t.min_size[0], t.max_size))
+    return trained.eval(), history
 
 
 def score(model, samples, classes, names):
@@ -351,8 +332,9 @@ def grow(memory, store, models_dir, gold_dir=None, epochs=12, pretrained=True, d
     model = build_detector(len(classes), pretrained=pretrained, min_size=base.transform.min_size[0],
                            max_size=base.transform.max_size)
     expand_head(model, base.state_dict(), base_classes, classes)
+    resume = out_dir / "resume.pt"
     model, history = train(model, train_s, classes, epochs=epochs, device=device,
-                           max_batches=max_batches, log=log, unsure=unsure)
+                           max_batches=max_batches, log=log, unsure=unsure, resume_path=resume)
     held = score(model, test_s, classes, [c for c in classes if c not in OBJECT_NAMES]) if test_s else {}
     gold = gold_as_samples(gold_dir) if gold_dir else []
     new_gold = score(model, gold, classes, OBJECT_NAMES) if gold else {}
@@ -365,6 +347,7 @@ def grow(memory, store, models_dir, gold_dir=None, epochs=12, pretrained=True, d
     version = out_dir / f"my_things_{stamp}.pt"
     save_checkpoint(model, version, classes, history, thresholds,
                     {"held_back_ap": held, "gold": new_gold, "promoted": ok})
+    resume.unlink(missing_ok=True)  # only now: a crash before this keeps the training
     if ok:
         shutil.copy2(version, current)
     summary = {"trained": True, "version": version.name, "classes": classes, "new": new,

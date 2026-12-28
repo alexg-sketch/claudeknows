@@ -141,7 +141,7 @@ def _tiny_samples(tmp_path, n=4):
 def test_validation_keeps_best_epoch_and_stops_early(tmp_path, monkeypatch):
     samples = _tiny_samples(tmp_path)
     scores = iter([0.2, 0.5, 0.4, 0.3, 0.1, 0.9])  # best is epoch 2; stop 2 epochs later
-    monkeypatch.setattr(detector, "mean_ap", lambda model, s, min_score=0.05: next(scores))
+    monkeypatch.setattr(detector, "mean_ap", lambda model, s, min_score=0.05, classes=None: next(scores))
     stats = {}
     model, hist = detector.train_detector(
         samples[:2], epochs=6, batch_size=2, pretrained=False, max_batches=1, device="cpu",
