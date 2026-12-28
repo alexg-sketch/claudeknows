@@ -1,8 +1,9 @@
-"""A small chat page for Alex's Qwen model.
+"""A small chat page for Alex's models (Qwen and OLMoE).
 
-Run it on your own computer:      python chat/server.py        (then open http://localhost:8765)
+Run it on your own computer:      python chat/server.py               (Qwen, then open http://localhost:8765)
+                                  python chat/server.py --model olmoe (Alex's abliterated OLMoE)
 Try the page without the model:   python chat/server.py --demo
-In Colab: see notebooks/qwen_chat.ipynb, which calls start() and opens the page in a new tab.
+In Colab: see notebooks/qwen_chat.ipynb and notebooks/olmoe_chat.ipynb, which call start() and open the page.
 
 Only Python's standard library is used for the web part. The model part needs torch + transformers
 (see chat/requirements.txt). The Hugging Face token is read from the HF_TOKEN environment variable,
@@ -18,7 +19,16 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-MODEL = "clinicalbuckets123/Qwen2.5-1.5B-Instruct-abliterated"
+# Short names for the models. Anything else passed as --model is used as a Hugging Face id or a folder.
+PRESETS = {
+    "qwen": dict(id="clinicalbuckets123/Qwen2.5-1.5B-Instruct-abliterated", name="Qwen", size_gb=3,
+                 gpu_dtype="float16"),
+    # 6.92B weights (1.3B used per word), 13.84 GB in bfloat16. Kept in bfloat16 on the GPU too: that is how the
+    # weights are saved, and the abliteration notebook ran it that way on a T4 without trouble.
+    "olmoe": dict(id="clinicalbuckets123/OLMoE-1B-7B-0125-Instruct-abliterated", name="OLMoE", size_gb=14,
+                  gpu_dtype="bfloat16"),
+}
+MODEL = PRESETS["qwen"]["id"]
 PORT = 8765
 HERE = Path(__file__).resolve().parent
 MAX_REPLY = 2048  # the page can't ask for longer replies than this
@@ -66,21 +76,63 @@ def ask_for_token():
     return tok
 
 
-class QwenModel:
+def preset_for(model):
+    """The preset for a short name or a known id, else a plain one named after the id."""
+    key = str(model).lower()
+    if key in PRESETS:
+        return dict(PRESETS[key], key=key)
+    for k, pr in PRESETS.items():
+        if pr["id"] == model:
+            return dict(pr, key=k)
+    short = Path(str(model)).name or str(model)
+    return dict(id=model, name=short.split("-")[0] or "Model", size_gb=None, gpu_dtype="float16", key="custom")
+
+
+def total_ram_gb():
+    """This computer's memory in GB, or None if it can't be read."""
+    try:
+        if sys.platform == "win32":
+            import ctypes
+
+            class MS(ctypes.Structure):
+                _fields_ = [("dwLength", ctypes.c_ulong), ("dwMemoryLoad", ctypes.c_ulong),
+                            ("ullTotalPhys", ctypes.c_ulonglong), ("ullAvailPhys", ctypes.c_ulonglong),
+                            ("ullTotalPageFile", ctypes.c_ulonglong), ("ullAvailPageFile", ctypes.c_ulonglong),
+                            ("ullTotalVirtual", ctypes.c_ulonglong), ("ullAvailVirtual", ctypes.c_ulonglong),
+                            ("ullAvailExtendedVirtual", ctypes.c_ulonglong)]
+            ms = MS(); ms.dwLength = ctypes.sizeof(MS)
+            ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(ms))
+            return ms.ullTotalPhys / 1e9
+        return os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 1e9
+    except Exception:
+        return None
+
+
+class ChatModel:
     """Loads the model once and streams replies. One reply at a time (a second request waits)."""
 
     def __init__(self, name=MODEL, token=None, device=None, log=print):
         import torch
         from transformers import AutoModelForCausalLM, AutoTokenizer
         self.torch = torch
-        self.name = name
+        pr = preset_for(name)
+        name = pr["id"]
+        self.name, self.label, self.key = name, pr["name"], pr["key"]
         self.device = device or ("cuda" if torch.cuda.is_available() else "cpu")
-        # GPU: float16. CPU: bfloat16 halves the memory (about 3 GB instead of 6 GB) and is fast on recent torch.
-        dtype = torch.float16 if self.device == "cuda" else torch.bfloat16
-        log(f"Loading {name} on {self.device.upper()} (first time downloads about 3 GB)...")
+        # CPU: bfloat16 halves the memory and is fast on recent torch. GPU: whatever the preset says.
+        dtype = getattr(torch, pr["gpu_dtype"]) if self.device == "cuda" else torch.bfloat16
+        size = f"about {pr['size_gb']} GB" if pr["size_gb"] else "the model"
+        log(f"Loading {name} on {self.device.upper()} (first time downloads {size})...")
         t = time.time()
         self.tok = AutoTokenizer.from_pretrained(name, token=token)
-        self.model = AutoModelForCausalLM.from_pretrained(name, token=token, dtype=dtype).to(self.device).eval()
+        # device_map puts each piece straight on the device, so the whole model never has to sit in normal memory
+        # first (Colab has 12.7 GB of that, less than OLMoE's 14 GB).
+        try:
+            import accelerate  # noqa: F401  (needed for device_map; older chat folders may not have it)
+            self.model = AutoModelForCausalLM.from_pretrained(name, token=token, dtype=dtype,
+                                                              device_map=self.device).eval()
+        except ImportError:
+            self.model = AutoModelForCausalLM.from_pretrained(name, token=token, dtype=dtype).to(self.device).eval()
         log(f"Model ready in {time.time() - t:.0f}s.")
         self.lock = threading.Lock()
         self.stop_flag = threading.Event()
@@ -127,12 +179,17 @@ class QwenModel:
         self.stop_flag.set()
 
 
+QwenModel = ChatModel  # the old name, still used by notebooks/qwen_chat.ipynb
+
+
 class DemoModel:
     """Fake model so the page can be tried (and tested) without downloading anything."""
     name = "demo (no model loaded)"
     device = "none"
 
-    def __init__(self):
+    def __init__(self, preset="qwen"):
+        pr = preset_for(preset)
+        self.label, self.key = pr["name"], pr["key"]
         self.stop_flag = threading.Event()
 
     def stream(self, messages, temperature=0.7, max_new_tokens=512):
@@ -161,7 +218,10 @@ def clean_messages(raw):
 
 
 def make_handler(model):
-    page = (HERE / "index.html").read_bytes()
+    label = getattr(model, "label", "Qwen")
+    page = ((HERE / "index.html").read_text(encoding="utf-8")
+            .replace("__CHAT_NAME__", label).replace("__CHAT_LETTER__", label[:1].upper())
+            .replace("__CHAT_KEY__", getattr(model, "key", "qwen"))).encode("utf-8")
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, fmt, *args):  # keep the console quiet
@@ -240,21 +300,29 @@ def start(model, port=PORT, host="127.0.0.1"):
 
 
 def main(argv=None):
-    p = argparse.ArgumentParser(description="Chat page for the Qwen model")
-    p.add_argument("--model", default=MODEL, help="Hugging Face model id or a local folder")
+    p = argparse.ArgumentParser(description="Chat page for Alex's models")
+    p.add_argument("--model", default="qwen", help="qwen, olmoe, a Hugging Face model id or a local folder")
     p.add_argument("--port", type=int, default=PORT)
     p.add_argument("--demo", action="store_true", help="try the page without loading a model")
     p.add_argument("--no-browser", action="store_true", help="don't open the browser")
     args = p.parse_args(argv)
 
     if args.demo:
-        model = DemoModel()
+        model = DemoModel(args.model)
     else:
+        pr = preset_for(args.model)
+        ram = total_ram_gb()
+        if pr["size_gb"] and pr["size_gb"] >= 8 and ram and ram < pr["size_gb"] + 3:
+            print(f"\nHeads up: {pr['name']} needs about {pr['size_gb'] + 2} GB of memory, and this computer has "
+                  f"{ram:.0f} GB. It will probably run out of memory or be very slow. The Colab notebook is the "
+                  "better choice for this model.")
+            if sys.stdin.isatty() and input("Try anyway? (y/n) ").strip().lower() != "y":
+                sys.exit(0)
         token = find_token()
         if not token and not has_saved_login() and not Path(args.model).exists() and sys.stdin.isatty():
             token = ask_for_token()
         try:
-            model = QwenModel(args.model, token=token)
+            model = ChatModel(args.model, token=token)
         except ImportError:
             sys.exit("torch or transformers is missing. Run:  pip install -r chat/requirements.txt")
         except OSError as e:

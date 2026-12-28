@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Qwen chat</title>
+<title>__CHAT_NAME__ chat</title>
 <style>
   :root {
     --bg: #f6f5f1; --panel: #ffffff; --side: #eeece6; --text: #1f1e1c; --muted: #6b6862;
@@ -130,7 +130,7 @@
 </head>
 <body>
 <aside>
-  <div class="brand"><div class="dot">Q</div><b>Qwen chat</b></div>
+  <div class="brand"><div class="dot">__CHAT_LETTER__</div><b>__CHAT_NAME__ chat</b></div>
   <button class="new" id="newChat">＋ New chat</button>
   <div class="history" id="history"></div>
   <div class="status" id="status"><div class="light"></div><span>Connecting…</span></div>
@@ -145,7 +145,7 @@
   <div id="scroll"><div id="messages"></div></div>
   <div class="composer">
     <div class="box">
-      <textarea id="input" rows="1" placeholder="Message Qwen…" autofocus></textarea>
+      <textarea id="input" rows="1" placeholder="Message __CHAT_NAME__…" autofocus></textarea>
       <button id="send" title="Send (Enter)" disabled>↑</button>
     </div>
     <div class="hint">Enter to send · Shift+Enter for a new line · Chats are saved in this browser only</div>
@@ -179,7 +179,7 @@
 <script>
 (() => {
   const $ = id => document.getElementById(id);
-  const STORE = "qwen-chat-v1", SETTINGS = "qwen-chat-settings-v1";
+  const STORE = "__CHAT_KEY__-chat-v1", SETTINGS = "__CHAT_KEY__-chat-settings-v1";  // each model keeps its own chats
   let chats = load(STORE, []);
   let settings = Object.assign({ system: "", temperature: 0.7, max_new_tokens: 512 }, load(SETTINGS, {}));
   let current = null, busy = false, controller = null;
