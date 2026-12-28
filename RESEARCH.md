@@ -3,6 +3,69 @@
 Daily notes from the research advisor. The dev routine reads the roadmap tasks tagged
 `[research YYYY-MM-DD]`; this file holds the reasoning and sources behind them.
 
+## 2026-12-28
+
+**Summary.** Twelve pull requests are open. I started from #111 (research 12-27), which contains #102 to #108. The other four (#109, #110, #112, #113: chat pages
+and language-model notebooks) are separate and not included. Tasks 38-50 are still waiting, so I add **no new task**. Yesterday I
+re-checked task 38; today I tested the next one, **task 39** (when may the quiz count a thing without asking?), against the real code. The main
+idea holds, but its safety check would almost never have worked. **Task 39 is corrected.** No new detector or metres model worth switching to was found.
+
+### Recommendations
+
+**1. Correct the plan for task 39 before it is built.**
+- Fault 1, the check comes too late. The plan asked about 1 in 10 automatic sightings and blocked a thing only after 5 checks. But a walk gives up to 8 photos per
+  thing, so a named thing reaches the 30 photos needed for training after **4 walks**: one answered and 3 automatic. Five checks are impossible by then.
+
+  | Calculated or simulated, one automatic sighting per walk | Old plan | New plan |
+  | --- | --- | --- |
+  | things that reach training with no check at all | 73% | 0% (held back until 2 checks) |
+  | walks until 5 checks (middle case) | 47 | not needed |
+  | at least one mistake caught, if 30% of automatic sightings are wrong | 9% | 52% |
+  | same, if 50% are wrong | 14% | 77% |
+  | extra questions per thing before training | 0.3 | about 2.6 |
+
+  The 30% and 50% are examples, not measurements of Alex's things. The new column assumes there is room in the quiz for each check.
+- Fault 2, counted twice: the plan stored the sighting first and asked afterwards. A "yes" goes through the normal `answer()`, which stores it again: 8 photos became 16.
+  The new plan stores nothing until Alex answers, so nothing has to be undone after a "no" either.
+- Fault 3, a missed "no": tapping "It's cup" on "Is this your mug?" is sent as kind `yes` with the name cup. The old plan listed only a typed name as a "no".
+- Fault 4, ignoring has no such rule. After one "not a thing" on something that looks like the mug, **24%** of later mug views were dropped without a question
+  in a made-up test (views about 0.90 similar to each other). With "ask when the mug is nearly as close" it was 0 of 500, and the ignored thing itself was still skipped 500 of 500 times.
+- Fault 5, two names for one thing ("mug", "coffee mug"): the clear-winner rule would then ask **every** time (1000 of 1000). The new plan lets Alex say they are the same.
+- Also found: `guess_accuracy` gives the guesser credit for "Is this your mug?" questions, where the memory put the name first. In a test the guesser said "cup",
+  the answer was "mug", and it counted as right. The printed "first guess was right" figure is therefore too high whenever such questions were answered.
+- Evidence outside our code: comparing the best match with the best match of a *different* thing is an established open-set method (nearest neighbour
+  distance ratio). I found no 2026 study comparing it with a plain cut-off for household objects. ATLAS (NeurIPS 2026) supports spending human checks where uncertainty and influence are
+  largest rather than evenly; my rule is a much simpler version, not their method.
+- Expected gain: fewer wrong photos in training for Alex's own things. No accuracy number promised. Cost: about 2 extra questions per new thing, at most 5 per walk. Effort: ~120 lines
+  + tests, no new dependency. Risk: low to medium. The 0.04 margin is my choice and may ask too often; `sim` and `margin` are now logged so it can be tuned. Licence: own code.
+- Limits: made-up fingerprints; real SigLIP ones behave differently. I tried the "store after the answer" and "ignore must win clearly" parts in a throwaway script; the full plan is not built.
+- How: see task 39.
+
+### Considered but not recommended
+- **RF-DETR 1.14 (23 and 26 Dec):** faster training options, non-square photos, and test-time averaging over three views, much like our task 23g. No licence change in the release notes I read; its smallest and largest sizes are under a separate
+  paid-use licence. Not a reason to change Alex's detector.
+- **Sparrow 1.3.0 (Apache-2.0):** its page now has desktop CPU and phone timings, but still none for a Raspberry Pi. Same conclusion as 12-24.
+- **Everyday-object re-identification in video (Dec 2026, arXiv 2612.09282):** exactly our "is this the same mug?" question, but I could see only its reference list. Worth another look.
+- **object-reid-64 (MIT code):** combines DINO and SigLIP 2 fingerprints into 64 bytes. Our memory is small already, but it supports trying the *average* of two fingerprints, which task 40 measures.
+- **Kitchen object re-identification (May 2026):** best score 0.46 mAP by combining several large models. A reminder that "same object" is hard, so asking Alex stays important.
+- **Metres models:** still no small one with a clear permissive licence. Depth Anything 3 Metric remains Large only.
+
+### For Alex to decide
+- Nothing new. Still open: do 47 and 48 sooner (12-23, 12-24), then 50 (12-26); wait with the first real grow run until 49 (12-25), and preferably 39; task 46 sooner (12-22);
+  licence of the metres model before selling (12-26); Sparrow for the Pi (12-24); SigLIP 2 for naming (12-13); a newer Qwen in the comparison
+  (12-20); stricter promotion rule after task 44 (12-19).
+
+### Sources
+- Repo (#111 branch at e67d609): `claudeknows/daily.py` (`process_objects`, `answer`, `guess_accuracy`), `claudeknows/memory.py` (`recognise`, `add`, `ignore`),
+  `claudeknows/grow.py` (`ready_objects`), `notebooks/daily_discovery.ipynb`, `web/quiz.html`.
+- arxiv.org could not be opened from this session; papers are judged from search results, not read in full.
+- Nearest neighbour distance ratio for open sets: https://typeset.io/pdf/nearest-neighbors-distance-ratio-open-set-classifier-3rhpog13zq.pdf
+- ATLAS: https://neurips.cc/virtual/2026/172192 ; https://arxiv.org/abs/2610.33262
+- RF-DETR releases (page partly read): https://github.com/roboflow/rf-detr/releases ; Sparrow (page read): https://github.com/Solenvo/sparrow
+- Everyday-object re-identification: https://arxiv.org/abs/2612.09282 ; kitchen study: https://arxiv.org/abs/2605.26383
+- object-reid-64 (page read): https://github.com/priyamdalwadi/object-reid-64
+- Depth benchmark: https://arxiv.org/abs/2610.27199
+
 ## 2026-12-27
 
 **Summary.** Nine pull requests are open. I started from #108 (research 12-26), which contains #102 to #107. The two newer ones, #109 (chat page) and
