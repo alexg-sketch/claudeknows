@@ -3,6 +3,67 @@
 Daily notes from the research advisor. The dev routine reads the roadmap tasks tagged
 `[research YYYY-MM-DD]`; this file holds the reasoning and sources behind them.
 
+## 2026-12-29
+
+**Summary.** Fourteen pull requests are open. I started from #115 (dev routine, 12-28), which contains all the others. Task 38 is done there; 39 is next and
+40-50 wait, so I add **no new task**. I re-checked 38 (12-27) and 39 (12-28) earlier; today it was **task 40** (does a second "same thing" fingerprint
+recognise Alex's things better?). Its comparison would have been unfair to the current model, and it stored data we do not need. **Task 40 is corrected**
+and becomes simpler. No new detector or metres model worth switching to was found.
+
+### Recommendations
+
+**1. Correct the plan for task 40 before it is built.**
+- Fault 1, an unfair test. The plan scored only things Alex answered in the quiz. But the quiz leaves out what SigLIP (today's fingerprint) recognises with
+  confidence, so SigLIP would be judged mostly on its hard cases. I ran the real `process_objects` and `answer` code on made-up fingerprints where the new model
+  is **exactly as good** as SigLIP (30 named things, 10 junk things, 40 repeats per row):
+
+  | Made-up case, both equally good | Old plan: new model "wins" by 5+ points | Old plan: SigLIP "wins" by 5+ | New plan, sign test: new model / SigLIP called better |
+  | --- | --- | --- | --- |
+  | look-alike things, 12 walks, steady views | 55% | 3% | 0% / 5% |
+  | look-alike things, 12 walks, changing views | 63% | 5% | 3% / 3% |
+  | look-alike things, 6 walks, steady views | 33% | 0% | 0% / 0% |
+  | easier to tell apart, 12 walks, steady views | 0% | 0% | 0% / 0% |
+
+  So with look-alike things, the 12-16 rule "switch at 5+ points" could have recommended a pointless switch in 33-63% of these runs. Three milder cases gave 0-38%.
+- Fault 2, too small a sample for that rule: with 50 answers, 5 points is 2 or 3 answers. The new plan uses a sign test on the cases where only one of the two is right.
+- Fault 3, stored data that is not needed. My 12-16 note said nothing could be measured later. That was wrong: `memory.json` keeps up to 8 photos and boxes per named
+  thing per walk. Both fingerprints can be computed from those, so there is no waiting period and `memory.py` (also changed by tasks 39 and 50) stays untouched.
+- What really is lost today: which photos belonged to something Alex ignored. The new plan keeps that link in `answers.jsonl`.
+- Also: the old plan counted all ignored things as one "owner", so two different bits of junk matching each other counted as right. The new one scores named things only.
+- What I expected but did not find: things answered only once are not the main cause (0-33% of answers in these tests, and they lower both scores equally).
+- Can the new test see a real difference? When the new model was made clearly better (97-98% right against 88%), it said so in 50-80% of runs with about 96 usable items,
+  and in 53% with about 40 (98% against 83%; the real report stays silent below 50). Otherwise it says "too close to call", which is the safe answer. A small real gain can go unnoticed.
+- Remaining limits: photos counted without asking can carry a wrong name (7-8% in the look-alike tests), which slightly favours SigLIP; ignored things are not scored; real
+  fingerprints behave differently from made-up ones. The new counting method was simulated, the full plan was not built.
+- Why DINOv2 is still worth comparing: published results disagree by kind of object. Statues (Nov 2026): DINOv3 94.4%, DINOv2 93.1%, CLIP 82.9%. Industrial parts (CVPR 2026 workshop): SigLIP 2 97.7,
+  DINOv3 97.6, DINOv2 96.7, nearly equal. Wine labels: SigLIP 2 far ahead (12-16).
+- Expected gain: none directly; it gives an honest answer before any switch. Effort: ~120 lines + tests. Risk: low (report only). Cost: one small extra model on a free Colab GPU. Licence: DINOv2
+  small, code and weights Apache-2.0.
+- How: see task 40.
+
+### Considered but not recommended
+- **Depth Pro 2 (Apple, arXiv 2611.26603):** gives metres, comes in a small size (24M parameters) and can estimate the lens from the picture. **Weights are for non-commercial research only**, so not for this project.
+- **DepthART (Jul 2026):** very small depth models with good reported scores. I could not find an official code page or licence, and only relative (near/far) weights showed up. Watch.
+- **Everyday-object re-identification, "HyperReID" (Dec 2026):** the paper I could not read yesterday. From search results only: even its trained SigLIP 2 model puts the right object first in just 42.5% of cases on its own hard
+  benchmark (300 things, 21 kinds). I found no code or licence. It supports keeping Alex's checks (task 39).
+- **Object size in the picture matters more than sharpness when matching (Oct 2026, arXiv 2610.11489):** mostly solved here, because we compare cut-outs, not whole photos.
+- **DINOv3:** slightly ahead of DINOv2 on statues, but under Meta's own licence with extra terms, not a standard open one. DINOv2 first.
+- **RF-DETR 1.14.2 (28 Dec):** bug fixes, including continuing an interrupted training run. No reason to change Alex's detector.
+- **Metres models:** still no small one with a clear permissive licence and better published results than ours.
+
+### For Alex to decide
+- Nothing new. Still open: do 47 and 48 before 39 (12-23, 12-24; the dev routine asks the same in #115), then 50 (12-26); wait with the first real grow run until 49 (12-25), and preferably 39;
+  task 46 sooner (12-22); licence of the metres model before selling (12-26); Sparrow for the Pi (12-24); SigLIP 2 for naming (12-13) and as a third column in task 40 (12-16); a newer Qwen in the
+  comparison (12-20); stricter promotion rule after task 44 (12-19).
+
+### Sources
+- Repo (#115 branch at 21a95a4): `claudeknows/daily.py` (`process_objects`, `answer`, `_keep_frames`), `claudeknows/memory.py`, `claudeknows/discover.py`, `notebooks/daily_discovery.ipynb`.
+- arxiv.org could not be opened from this session; papers are judged from search results, not read in full.
+- Statues: https://arxiv.org/abs/2611.27490 ; industrial parts: https://openaccess.thecvf.com/content/CVPR2026W/FGVC13/papers/Liu_Efficient_Fine-grained_Image_Retrieval_with_Vision_Foundation_Models_for_Industrial_CVPRW_2026_paper.pdf
+- HyperReID: https://arxiv.org/abs/2612.09282 ; object size in the picture: https://arxiv.org/abs/2610.11489
+- Depth Pro 2 (README read): https://github.com/apple-aiml-research/ml-depth-pro-2 ; https://arxiv.org/abs/2611.26603 ; DepthART: https://arxiv.org/abs/2607.17099
+- DINOv3 licence: https://ai.meta.com/resources/models-and-libraries/dinov3-license ; RF-DETR releases (page partly read): https://github.com/roboflow/rf-detr/releases
+
 ## 2026-12-28
 
 **Summary.** Twelve pull requests are open. I started from #111 (research 12-27), which contains #102 to #108. The other four (#109, #110, #112, #113: chat pages
