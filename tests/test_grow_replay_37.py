@@ -122,7 +122,7 @@ def test_painting_changes_only_the_grown_box(tmp_path):
     assert torch.allclose(painted[:, 50, 60], plain.mean((1, 2)))
 
 
-def _grow(tmp_path, models, monkeypatch, thresholds=None):
+def _grow(tmp_path, models, monkeypatch, thresholds=None, **kw):
     """Run grow.grow with a fake `train`; returns (summary, training samples, unsure, log lines)."""
     monkeypatch.setattr(grow, "READY_SIGHTINGS", 3)
     models.mkdir(exist_ok=True)
@@ -142,8 +142,8 @@ def _grow(tmp_path, models, monkeypatch, thresholds=None):
         return model.eval(), []
     monkeypatch.setattr(grow, "train", train)
     out = grow.grow(mem, tmp_path / "mem", models, pretrained=False, device="cpu", log=said.append,
-                    replay_root=tmp_path / "r")
-    return out, seen["samples"], seen["unsure"], said
+                    replay_root=tmp_path / "r", **kw)
+    return out, seen.get("samples"), seen.get("unsure"), said
 
 
 def test_grow_adds_original_photos(models, tmp_path, monkeypatch):
@@ -177,3 +177,93 @@ def test_real_training_step_with_painted_boxes(models, tmp_path):
     _, hist = grow.train(model, samples, ["water_bottle", "keys", "shoes"], epochs=1, device="cpu", max_batches=1,
                          log=lambda *_: None, unsure={samples[0][0]: [(0.7, 0.7, 0.9, 0.9)]})
     assert len(hist) == 1 and np.isfinite(hist[0])
+
+
+# ------------------------------------------------------------------ task 52: build a missing set
+
+def _fake_build(source):
+    """A `build` step that copies a prepared photo folder into `root` and saves it like the loop does."""
+    import shutil
+
+    def build(root, photos_dir, snap):
+        shutil.copytree(source, root, dirs_exist_ok=True)
+        loop.write_snapshot(root, snap, {}, [])
+    return build
+
+
+def test_missing_set_is_built_once_saved_and_then_reused(models, tmp_path):
+    built = tmp_path / "built"  # the fixture's photos
+    fresh = tmp_path / "fresh_models"
+    calls, said = [], []
+    build = _fake_build(built)
+
+    def counted(*a):
+        calls.append(a)
+        build(*a)
+    photos = grow.original_photos(fresh, root=tmp_path / "r", log=said.append, photos_dir=tmp_path / "p",
+                                  build=counted)
+    assert photos and len(calls) == 1 and (fresh / loop.SNAPSHOT_SUBDIR / loop.SNAPSHOT_MANIFEST).is_file()
+    assert any("building them now" in s for s in said)
+    again = grow.original_photos(fresh, root=tmp_path / "r2", log=said.append, photos_dir=tmp_path / "p",
+                                 build=counted)
+    assert len(calls) == 1 and [s.path.name for s in again] == [s.path.name for s in photos]
+
+
+def test_built_set_still_leaves_out_gold(models, tmp_path):
+    first = grow.original_photos(tmp_path / "a", root=tmp_path / "r", log=lambda *_: None,
+                                 photos_dir=tmp_path / "p", build=_fake_build(tmp_path / "built"))
+    from claudeknows.gold import file_hash
+    victim = first[0]
+    gold = tmp_path / "gold"
+    gold.mkdir()
+    (gold / "gold.json").write_text(json.dumps({"images": [
+        {"path": "x.jpg", "sha256": file_hash(victim.path), "group": victim.group, "source": victim.source,
+         "folder": victim.folder, "boxes": []}]}))
+    left = grow.original_photos(tmp_path / "b", gold, root=tmp_path / "r2", log=lambda *_: None,
+                                photos_dir=tmp_path / "p", build=_fake_build(tmp_path / "built"))
+    assert left and victim.path.name not in [s.path.name for s in left]
+
+
+def test_build_that_fails_to_save_still_uses_the_photos_but_one_that_makes_nothing_gives_none(models, tmp_path):
+    import shutil
+    said = []
+
+    def no_save(root, photos_dir, snap):
+        shutil.copytree(tmp_path / "built", root, dirs_exist_ok=True)
+        raise OSError("Drive full")
+    assert grow.original_photos(tmp_path / "a", root=tmp_path / "r", log=said.append, photos_dir="p", build=no_save)
+    assert "Drive full" in said[-1] and "this time only" in said[-1]
+
+    def nothing(root, photos_dir, snap):
+        raise RuntimeError("download failed")
+    assert grow.original_photos(tmp_path / "b", root=tmp_path / "r2", log=said.append, photos_dir="p",
+                                build=nothing) == []
+    assert said[-1].startswith("COULD NOT build the original photos") and "download failed" in said[-1]
+
+
+def test_grow_stops_before_training_when_replay_is_required_but_empty(tmp_path, monkeypatch):
+    monkeypatch.setattr(grow, "detect", _fake_detect([]))
+
+    def nothing(root, photos_dir, snap):
+        raise RuntimeError("no network")
+    out, samples, _, said = _grow(tmp_path, tmp_path / "models", monkeypatch, photos_dir=tmp_path / "p",
+                                  build=nothing, need_replay=True)
+    assert samples is None  # never trained
+    assert out["trained"] is False and "STOPPED before training" in out["reason"] and out["reason"] in said
+    assert any("no network" in s for s in said)
+    assert not list((tmp_path / "models" / "my_things").glob("*.pt"))
+
+
+def test_real_prepare_step_is_used_and_saves_the_loops_kind_of_snapshot(models, tmp_path, monkeypatch):
+    import shutil
+    got = []
+
+    def fake_build(root, photos_dir, cap, negatives, fps, run):
+        got.append((photos_dir, cap, negatives, fps))
+        shutil.copytree(tmp_path / "built", root, dirs_exist_ok=True)
+    monkeypatch.setattr(loop, "build_training_photos", fake_build)
+    fresh = tmp_path / "fresh"
+    photos = grow.original_photos(fresh, root=tmp_path / "r", log=lambda *_: None, photos_dir=tmp_path / "p")
+    assert photos and got == [(tmp_path / "p", 300, 120, 2.0)]
+    manifest = json.loads((fresh / loop.SNAPSHOT_SUBDIR / loop.SNAPSHOT_MANIFEST).read_text())
+    assert manifest["settings"] == loop.photo_settings()  # the learning loop will reuse it, not rebuild

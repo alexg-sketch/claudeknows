@@ -1,5 +1,17 @@
 # Progress log
 
+## 2026-12-30 (grow fix)
+**Done: task 52, the grow notebook makes its own "don't forget" photos**
+- Why: today's grow run said "replay: 0 original photos". It is meant to practise on your original keys, bottle and shoe photos
+  so it doesn't forget them, but that saved set (`claudeknows_models/training_set/`) was never made: only a learning-loop
+  retrain makes it, and the code for that came after your last retrain. Keys then dropped 5.2 points on the gold set (limit 5).
+- Now, if the set is missing, the grow notebook builds it (internet photos + your own videos + OWLv2 boxes, about 20-40
+  minutes, once) and saves it to Drive. The learning loop reuses the same copy. Gold photos are still left out.
+- If it still has no original photos (for example the download fails), it stops before training and says why, instead of
+  spending 30 minutes on a model that would fail the check. The gold check limits are unchanged.
+- Not known yet: whether this is enough for keys to pass. The check has only 31 photos, so scores move a few points by luck.
+- Tests: 5 new (building is faked, no downloads). All tests pass (409 passed, 2 skipped).
+
 ## 2026-12-30
 **This includes everything from PRs #102 to #117** (all 16 open pull requests). Merging this one is enough; the others will
 close automatically. Today's branch started from #117 (research 12-30), which already contains the other 15 and the latest
