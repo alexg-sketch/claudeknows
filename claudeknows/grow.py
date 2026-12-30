@@ -11,7 +11,8 @@ Safety rules (same spirit as the learning loop):
   `detector.pt` (bottle / keys / shoes, used by the learning loop) is never touched.
 - It starts from the current model's weights, and is shown the original objects
   again ("replay", task 37), so it does not forget bottles, keys and shoes:
-  real labelled photos from the frozen training set in Drive (task 29d), plus the
+  real labelled photos from the frozen training set in Drive (task 29d; built here
+  once if it is missing, task 52), plus the
   original objects the current model finds confidently in the new photos. Ones it
   is unsure about are painted over, so they are not learned as "nothing here".
 - It trains with the main recipe (`detector.train_detector`, task 38) and continues after a
@@ -203,22 +204,42 @@ def pick_replay(samples, n, seed=0):
     return out
 
 
-def original_photos(models_dir, gold_dir=None, root=REPLAY_ROOT, log=print):
+def original_photos(models_dir, gold_dir=None, root=REPLAY_ROOT, log=print, photos_dir=None, build=None):
     """The frozen original training photos (task 29d) as DetSamples; [] if there are none.
 
-    Only reads the saved set: unlike `loop.prepare_training_photos` it never rebuilds or replaces
-    it. Gold photos and the normal test photos are left out, as in the learning loop."""
+    A saved set is only read, never replaced. Task 52: if there is none (or it is damaged) and
+    `photos_dir` (Drive `claudeknows_photos/`) is given, it is built here once, the same way the
+    learning loop does (`loop.prepare_training_photos`: internet photos + Alex's footage + OWLv2
+    boxes), and saved to Drive so later runs reuse it. If saving to Drive fails, the photos are
+    still used this time. `build` replaces that step in tests. Gold photos and the normal test
+    photos are left out, as in the learning loop."""
     from .detection_data import scan_detection, scene_groups, split_detection
     from .gold import load_gold, remove_gold
     from .loop import SNAPSHOT_MANIFEST, SNAPSHOT_SUBDIR, restore_snapshot
     snap = Path(models_dir) / SNAPSHOT_SUBDIR
-    if not (snap / SNAPSHOT_MANIFEST).is_file():
-        log("no original photos to replay (as before)")
+    if (snap / SNAPSHOT_MANIFEST).is_file():
+        why = restore_snapshot(snap, root, json.loads((snap / SNAPSHOT_MANIFEST).read_text()))
+    else:
+        why = f"no saved set in {SNAPSHOT_SUBDIR}/ yet"
+    if why and photos_dir is None and build is None:
+        log("no original photos to replay (as before)" + (f": {why}" if (snap / SNAPSHOT_MANIFEST).is_file() else ""))
         return []
-    why = restore_snapshot(snap, root, json.loads((snap / SNAPSHOT_MANIFEST).read_text()))
     if why:
-        log(f"no original photos to replay (as before): {why}")
-        return []
+        log(f"original photos: {why}, so building them now from the internet photos and your own "
+            "footage (about 20-40 minutes, once; later runs reuse the copy saved in Drive)")
+        try:
+            if build is not None:
+                build(root, photos_dir, snap)
+            else:
+                from .loop import prepare_training_photos
+                prepare_training_photos(root, photos_dir, snap, log=log)
+        except Exception as e:  # noqa: BLE001 - a failed build must not lose the run; say it plainly
+            if not any(Path(root).rglob("boxes.json")):
+                log(f"COULD NOT build the original photos ({type(e).__name__}: {e}), so there are "
+                    "none to replay")
+                return []
+            log(f"building or saving the original photos stopped with an error ({type(e).__name__}: {e}); "
+                "using the photos made before that, this time only")
     samples, _ = scan_detection(root)
     gold = load_gold(gold_dir) if gold_dir else None
     if gold:
@@ -328,8 +349,13 @@ def save_checkpoint(model, path, classes, history=(), thresholds=None, extra=Non
 
 
 def grow(memory, store, models_dir, gold_dir=None, epochs=12, pretrained=True, device=None,
-         max_batches=None, log=print, replay_root=REPLAY_ROOT):
-    """Train a new my_things version if any named object is ready. Returns a summary dict."""
+         max_batches=None, log=print, replay_root=REPLAY_ROOT, photos_dir=None, need_replay=False,
+         build=None):
+    """Train a new my_things version if any named object is ready. Returns a summary dict.
+
+    `photos_dir`: Drive `claudeknows_photos/`, so a missing original-photo set is built (task 52).
+    `need_replay`: stop before training if there are still no original photos to replay, since
+    without them the new model forgets keys, bottles and shoes and fails the gold check anyway."""
     models_dir = Path(models_dir)
     out_dir = models_dir / "my_things"
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -360,8 +386,14 @@ def grow(memory, store, models_dir, gold_dir=None, epochs=12, pretrained=True, d
     unsure = paint_boxes(train_s, unsure)
     replay = {"boxes": sum(len(b) for _, b in train_s) - n_labels,
               "unsure_painted": sum(map(len, unsure.values()))}
-    originals = pick_replay(original_photos(models_dir, gold_dir, replay_root, log),
+    originals = pick_replay(original_photos(models_dir, gold_dir, replay_root, log, photos_dir, build),
                             min(REPLAY_MAX, max(REPLAY_MIN, n_new)))
+    if not originals and need_replay:
+        msg = ("STOPPED before training: there are no original keys / bottle / shoes photos to practise on, "
+               "so the new model would forget them and fail the gold check. Nothing was changed. "
+               "The lines above say why.")
+        log(msg)
+        return {"trained": False, "ready": new, "reason": msg}
     train_s = train_s + originals
     replay["photos"] = len(originals)
     replay["with"] = {o: sum(any(c == o for c, _ in b) for _, b in originals) for o in REPLAY_ORDER}
