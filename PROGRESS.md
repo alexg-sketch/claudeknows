@@ -1,5 +1,51 @@
 # Progress log
 
+## 2026-12-30
+**This includes everything from PRs #102 to #117** (all 16 open pull requests). Merging this one is enough; the others will
+close automatically. Today's branch started from #117 (research 12-30), which already contains the other 15 and the latest
+`main`. `main` has all the code the roadmap marks as done up to 29r and tasks 30-35; 29s, 37, 38 and today's 39 come in with
+this PR.
+
+**Done: task 39, the quiz is more careful about what it counts without asking you**
+- Why: when something in a new walk looked very much like a thing you had named, it was counted as that thing with no question.
+  Those photos are later used to train the detector, so a wrong match would have been taught as true, and nobody would notice.
+- **It must be a clear winner now.** It is only counted by itself if it fits one name clearly better than any other. If "mug" and
+  "bowl" fit almost equally well, it asks "Is this your mug?".
+- **Ignored things too.** If something looks like a thing you told it to ignore, but almost as much like your mug, it asks
+  instead of silently skipping it.
+- **Spot checks.** The first 2 times it would count a thing by itself, it asks you instead. After that it asks about 1 in 10, or
+  every time if more than 20% of the checks were wrong. At most 5 checks per walk, inside the normal 40 questions. Nothing is
+  saved until you answer. If the quiz is already full, the sighting is counted without asking, as before, and marked as such.
+- **Training waits for the checks.** The grow notebook does not train a new thing that has automatically counted photos until 2
+  checks are answered and at most 20% were wrong. It says which things are waiting and why. Things you confirmed only by
+  answering, and photos saved before today, are not held back.
+- **Two names for one thing:** if "mug" and "coffee mug" keep getting in each other's way, the daily notebook says so. Put
+  `{"coffee mug": "mug"}` in its new setting `SAME_THING` to join them. That cannot be split again later.
+- **A fairer score:** "its first guess was right X of Y times" no longer counts "Is this your mug?" questions, where the memory
+  chose the name. Answers from before today don't record which kind they were, so the old ones are still counted.
+- Expect about 2 extra questions per named thing at first.
+- **Not known yet:** how often the "clear winner" rule asks on your real things. The size of the gap needed (0.04) is an estimate
+  from the research notes. The closeness and the gap are now saved with every answer, so it can be tuned later.
+- Tests: 30 new, 1 adjusted, using made-up fingerprints. I also ran the changed notebook steps on made-up data, not on Colab. All
+  tests pass (396 passed, 2 skipped).
+
+**Next**
+- 40 (compare a second "same thing" fingerprint), then 41-51 in roadmap order, unless you choose otherwise below.
+
+**For Alex to decide**
+- **Do tasks 51, 47 and 48 next?** I would, in that order. 51: the learning loop probably throws away most of its good labels
+  when your phone moves. 47 and 48: distances are off (upright iPhone photos come out about 13% too close; objects cut off by the
+  photo edge get a wrong distance). Say "do 51, 47 and 48 first" if you agree; otherwise I keep the roadmap order.
+- **Wait with the first real grow run until task 49 is done?** I would (same advice as 12-25 and 12-28): until then a named thing
+  can be visible in a training photo without a box, and is taught as "nothing here".
+- Merging also brings in your chat and language-model notebooks (#109, #110, #112, #113). If you do not want one of them in
+  `main`, say so before merging.
+- Still open from earlier: "use the credits file" for the photographer split (12-18), SigLIP 2 for naming objects
+  (research 12-13).
+
+Authorship check (`git log --format='%h %an <%ae> | %cn <%ce> | %s'` on `main` and this branch): all commits by Claude
+(noreply@anthropic.com) or Alex (alexg-sketch, merged on GitHub).
+
 ## 2026-12-28
 **This includes everything from PRs #102, #103, #104, #105, #106, #107, #108, #109, #110, #111, #112, #113 and #114** (all 13
 open pull requests). Merging this one is enough; the others will close automatically. Today's branch started from #114 (research

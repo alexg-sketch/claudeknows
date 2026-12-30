@@ -6,9 +6,10 @@ One "Run all" of notebooks/daily_discovery.ipynb:
    uploads to `claudeknows_models/robot_footage/<date>/`);
 2. runs the phase 1/2 finder + guesser on it (`discover.discover`);
 3. checks every object against the object memory (`memory.py`):
-   - looks like something Alex already named, very closely -> counted as a new
-     sighting of it, no question;
-   - looks like it, less closely -> "Is this your <name>?";
+   - looks like something Alex already named, very closely, and clearly more than
+     like anything else -> counted as a new sighting of it, no question (some of
+     these are asked anyway, as a check: see `check_due`);
+   - looks like it, less closely or less clearly -> "Is this your <name>?";
    - looks like something Alex said to ignore -> skipped;
    - new -> a question with the guesser's best names;
 4. keeps at most QUESTIONS_PER_DAY open questions, most-seen objects first.
@@ -18,6 +19,7 @@ never loses one. Only the photos that questions or sightings point at are kept
 in Drive (`object_memory/frames/`), to save space.
 """
 import json
+import random
 import shutil
 import time
 from pathlib import Path
@@ -25,11 +27,16 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
-from .discover import close_view, context_view, plain
-from .memory import IGNORE, ObjectMemory, clean_name
+from .discover import KNOWN, close_view, context_view, plain
+from .memory import IGNORE, RECOGNISE, ObjectMemory, clean_name
 
 QUESTIONS_PER_DAY = 40
-SURE = 0.92            # this close to a named object: counted without asking
+SURE = 0.92            # this close to a named object: counted without asking...
+SURE_MARGIN = 0.04     # ...if it is also this much closer than to the next named (or ignored) thing
+MIN_CHECKS = 2         # the first automatic counts of each thing are asked instead, to check them
+MAX_WRONG = 0.2        # more wrong checks than this: keep asking
+CHECK_SHARE = 0.1      # after that, about 1 in 10 is still asked
+CHECKS_PER_RUN = 5     # checks per walk at most
 MAX_SIGHTINGS = 8      # photos kept per object per day (for training later)
 SAME_QUESTION = 0.88   # this close to an open question: the same thing, not asked twice
 PHONE_SIDE = 720       # close-up picture size (phone quiz)
@@ -138,9 +145,51 @@ def _same_as_open(vec, open_vecs, same=SAME_QUESTION):
     return float((open_vecs @ v).max()) >= same
 
 
+def detector_names(models_dir):
+    """Classes of the current my_things detector (the last version that was promoted), if any."""
+    rows = _read(Path(models_dir) / "my_things" / "versions.json", [])
+    return next((r["classes"] for r in reversed(rows) if r.get("promoted")), [])
+
+
+def match(mem, vec, sure=SURE, sure_margin=SURE_MARGIN):
+    """Compare one object with the memory: (what, name, similarity, margin).
+
+    what: "count" (clearly a named thing), "ask" ("Is this your <name>?"), "ignore" or "new".
+    margin = how much closer than the next owner (1.0 if there is none; below 0 when the ignored
+    thing is a little closer than `name`). Also notes in the memory which two names were too close to call."""
+    ranked = mem.ranked(vec)
+    if not ranked:
+        return "new", None, 0.0, 1.0
+    (owner, sim), rest = ranked[0], ranked[1:]
+    margin = sim - rest[0][1] if rest else 1.0
+    if sim < RECOGNISE:
+        return "new", None, sim, margin
+    if owner == IGNORE:
+        if rest and rest[0][1] >= RECOGNISE and margin < sure_margin:
+            return "ask", rest[0][0], rest[0][1], -margin
+        return "ignore", None, sim, margin
+    if sim >= sure and margin >= sure_margin:
+        return "count", owner, sim, margin
+    if sim >= sure and rest[0][0] != IGNORE:
+        mem.record_blocked(owner, rest[0][0])
+    return "ask", owner, sim, margin
+
+
+def check_due(mem, owner, unit, waiting=0):
+    """Should this automatic count be asked instead? `waiting`: checks of this thing not answered yet."""
+    right, wrong = mem.checks(owner)
+    if right + wrong + waiting < MIN_CHECKS or wrong > MAX_WRONG * (right + wrong):
+        return True
+    return random.Random(f"{unit}:{owner}").random() < CHECK_SHARE  # the same walk always gives the same choice
+
+
 def process_objects(objects, mem, store, unit, day=None, per_day=QUESTIONS_PER_DAY, sure=SURE, log=print,
-                    qwen=None):
+                    qwen=None, in_detector=()):
     """Sort one walk's objects into sightings (no question), ignored, and new questions.
+
+    A check is a question about a sighting that would have been counted by itself. Nothing is stored
+    until it is answered, so `answer` stores it once and a "no" leaves nothing to undo. `in_detector`:
+    classes the detector already knows; the other things are checked first.
 
     qwen: optional language.ask-style function (items -> results). It picks the best of the guesser's
     names for each new question and writes its wording; the guesser's own first guess is kept as
@@ -150,44 +199,61 @@ def process_objects(objects, mem, store, unit, day=None, per_day=QUESTIONS_PER_D
     qs = load_questions(store)
     counter = _read(store / "counter.json", {"next_id": 1})  # ids are never reused
     next_id = max([q["id"] for q in qs] + [counter["next_id"] - 1], default=0) + 1
-    stats = {"recognised": 0, "ignored": 0, "asked": 0, "dropped": 0, "already_asked": 0}
-    open_vecs = [q["vec"] for q in qs if q.get("vec")]
-    if open_vecs:
-        open_vecs = np.asarray(open_vecs, dtype=np.float32)
-        open_vecs /= np.maximum(np.linalg.norm(open_vecs, axis=1, keepdims=True), 1e-9)
-    candidates = []
+    stats = {"recognised": 0, "ignored": 0, "asked": 0, "checks": 0, "dropped": 0, "already_asked": 0}
+    def unit_vecs(rows):
+        v = np.asarray(rows, dtype=np.float32)
+        return v / np.maximum(np.linalg.norm(v, axis=1, keepdims=True), 1e-9) if rows else []
+    open_vecs = unit_vecs([q["vec"] for q in qs if q.get("vec")])
+    open_here = unit_vecs([q["vec"] for q in qs if q.get("vec") and q["walk"] == unit])
+    candidates, sure_ones = [], []  # (object, owner, sim, margin)
     for o in objects:
         if o["background"]:
             continue
-        owner, sim = mem.recognise(o["_vec"])
-        if owner == IGNORE:
+        what, owner, sim, margin = match(mem, o["_vec"], sure)
+        if what == "ignore":
             stats["ignored"] += 1
-        elif owner and sim >= sure:
-            mem.add(owner, o["_vec"], _keep_frames(store, unit, o["sightings"]), day=day)
-            stats["recognised"] += 1
+        elif what == "count" and not _same_as_open(o["_vec"], open_here):
+            sure_ones.append((o, owner, sim, margin))
         elif _same_as_open(o["_vec"], open_vecs):
             stats["already_asked"] += 1  # e.g. the same walk looked at again
         else:
-            candidates.append((o, owner))
+            candidates.append((o, owner, sim, margin))
     room = max(0, per_day - len(qs))
+    waiting = {}
+    for q in qs:
+        if q.get("audit"):
+            waiting[q["maybe_known"]] = waiting.get(q["maybe_known"], 0) + 1
+    photos = {n: c[0] for n, c in mem.counts().items()}
+    known_classes = set(in_detector) | set(KNOWN.values())
+    checks = []
+    for c in sorted(sure_ones, key=lambda c: (KNOWN.get(c[1], c[1]) in known_classes, -photos.get(c[1], 0))):
+        o, owner, sim, margin = c
+        if len(checks) < min(CHECKS_PER_RUN, room) and check_due(mem, owner, unit, waiting.get(owner, 0)):
+            checks.append(c)
+            waiting[owner] = waiting.get(owner, 0) + 1
+        else:
+            kept = [{**s, "auto": True, "sim": round(sim, 4), "margin": round(margin, 4)}
+                    for s in _keep_frames(store, unit, o["sightings"])]
+            mem.add(owner, o["_vec"], kept, day=day)
+            stats["recognised"] += 1
     qdir = store / "questions"
     qdir.mkdir(parents=True, exist_ok=True)
-    chosen = candidates[:room]
+    chosen = checks + candidates[:room - len(checks)]
     helped = [None] * len(chosen)
     if qwen is not None:
         from .language import describe
-        ask_idx = [i for i, (o, owner) in enumerate(chosen) if not owner and o["guesses"]]
+        ask_idx = [i for i, (o, owner, *_) in enumerate(chosen) if not owner and o["guesses"]]
         known = mem.names()
         results = qwen([describe(chosen[i][0], objects, known) for i in ask_idx]) if ask_idx else []
         for i, r in zip(ask_idx, results):
             helped[i] = r
-    for (o, owner), help_ in zip(chosen, helped):  # objects come most-seen first
+    for n, ((o, owner, sim, margin), help_) in enumerate(zip(chosen, helped)):  # checks, then most-seen first
         qid = next_id
         next_id += 1
         question_pictures(store, qid, o["best"]["photo"], o["best"]["box"])
         pairs = [(g[0], g[1]) for g in o["guesses"]]
         plain = pairs[0][0] if pairs else None
-        extra = {}
+        extra = {"audit": True} if n < len(checks) else {}
         if help_ is not None:
             extra["picks"] = {"plain": plain, **help_.get("picks", {})}
             if help_.get("best"):
@@ -204,13 +270,16 @@ def process_objects(objects, mem, store, unit, day=None, per_day=QUESTIONS_PER_D
                    "guesses": guesses, "percent": [pct.get(g) for g in guesses], "pct_aligned": True,
                    "maybe_known": owner, "agree": o.get("agree"), "matches": o.get("matches", []),
                    "sightings": _keep_frames(store, unit, o["sightings"]),
-                   "vec": [round(float(v), 5) for v in o["_vec"]], "skips": 0, **extra})
+                   "vec": [round(float(v), 5) for v in o["_vec"]], "skips": 0,
+                   "sim": round(sim, 4), "margin": round(margin, 4), **extra})
         stats["asked"] += 1
-    stats["dropped"] = max(0, len(candidates) - room)
+    stats["checks"] = len(checks)
+    stats["dropped"] = len(candidates) + len(checks) - len(chosen)
     _write(store / "counter.json", {"next_id": next_id})
     save_questions(store, qs)
     mem.save()
-    log(f"{unit}: {stats['recognised']} recognised, {stats['asked']} new questions, "
+    log(f"{unit}: {stats['recognised']} recognised, {stats['asked']} new questions "
+        f"({stats['checks']} to check what I would have counted by myself), "
         f"{stats['ignored']} ignored, {stats['already_asked']} already asked, "
         f"{stats['dropped']} less-seen ones not asked")
     return stats
@@ -246,11 +315,13 @@ def answer(store, qid, kind, name=None, mem=None):
         name = clean_name(name or (q["guesses"][0] if q["guesses"] else ""))
         if not name:
             return "type a name first"
-        mem.add(name, vec, q["sightings"], day=q["day"])
-        msg = f"saved as {name}"
+        stored = mem.add(name, vec, q["sightings"], day=q["day"])
+        msg = f"saved as {stored}"
     else:
         mem.ignore(vec)
         msg = "won't ask about this again"
+    if q.get("audit"):  # compare the name, not the button: "It's cup" also sends kind "yes"
+        mem.record_check(q["maybe_known"], kind in ("yes", "name") and stored == mem.resolve(q["maybe_known"]))
     qs.remove(q)
     mem.save()
     save_questions(store, qs)
@@ -258,6 +329,7 @@ def answer(store, qid, kind, name=None, mem=None):
     with open(log_path, "a") as f:
         row = {"id": qid, "kind": kind, "name": name, "guesses": q["guesses"],
                "time": time.strftime("%Y-%m-%d %H:%M")}
+        row.update({k: q[k] for k in ("maybe_known", "audit", "sim", "margin") if q.get(k) is not None})
         if q.get("picks"):
             row["picks"] = q["picks"]
         f.write(json.dumps(row, default=plain) + "\n")
@@ -265,12 +337,13 @@ def answer(store, qid, kind, name=None, mem=None):
 
 
 def guess_accuracy(store):
-    """How often the first guess was right, from the answers log: (right, answered)."""
+    """How often the first guess was right, from the answers log: (right, answered).
+    "Is this your ...?" questions don't count: there the memory put the first name, not the guesser."""
     p = Path(store) / "answers.jsonl"
     if not p.exists():
         return 0, 0
     rows = [json.loads(l) for l in p.read_text().splitlines() if l.strip()]
-    named = [r for r in rows if r["kind"] in ("yes", "name") and r["guesses"]]
+    named = [r for r in rows if r["kind"] in ("yes", "name") and r["guesses"] and not r.get("maybe_known")]
     return sum(1 for r in named if clean_name(r["guesses"][0]) == r["name"]), len(named)
 
 

@@ -21,6 +21,8 @@ Safety rules (same spirit as the learning loop):
 - A new version replaces my_things.pt only if it scores no worse than the
   current model on the gold set (the original objects) by more than a small
   margin. Every version is kept, dated.
+- A thing with sightings the quiz counted by itself waits until Alex has checked
+  a few of them (`held_back`, task 39).
 """
 import json
 import random
@@ -34,6 +36,7 @@ from torchvision.ops import FrozenBatchNorm2d
 
 from .detection_data import FOLDERS, TOGETHER, DetSample
 from .detector import average_precision, build_detector, detect, load_detector, train_detector
+from .daily import MAX_WRONG, MIN_CHECKS
 from .discover import KNOWN, plain
 from .memory import clean_name
 from .objects import OBJECT_NAMES
@@ -69,6 +72,24 @@ def ready_objects(counts, have=(), min_sightings=None, min_days=None):
         if c in have or (n >= min_sightings and days >= min_days):
             out.append(c)
     return sorted(set(out))
+
+
+def held_back(memory, have=()):
+    """{class: why} for things not in the detector yet whose automatic counts are not checked enough,
+    or were wrong too often. Things confirmed only by answers are never held back."""
+    out = {}
+    for name, t in memory.data["things"].items():
+        c = class_of(name)
+        auto = sum(1 for s in t["sightings"] if s.get("auto"))
+        if c in OBJECT_NAMES or c in have or not auto:
+            continue
+        right, wrong = memory.checks(name)
+        if right + wrong < MIN_CHECKS:
+            out[c] = (f"{auto} of its photos were counted without asking, and you have answered {right + wrong} of the "
+                      f"{MIN_CHECKS} checks it needs (\"Is this your {name}?\" in the quiz)")
+        elif wrong > MAX_WRONG * (right + wrong):
+            out[c] = f"{wrong} of {right + wrong} checks of its automatic counts were wrong"
+    return out
 
 
 def class_list(previous, new):
@@ -307,6 +328,10 @@ def grow(memory, store, models_dir, gold_dir=None, epochs=12, pretrained=True, d
     base, base_classes = load_detector(base_path, device)
     have = [c for c in base_classes if c not in OBJECT_NAMES]
     new = ready_objects(memory.counts(), have)
+    unchecked = {c: why for c, why in held_back(memory, have).items() if c in new}
+    for c, why in unchecked.items():
+        log(f"{c}: waiting, {why}")
+    new = [c for c in new if c not in unchecked]
     if not new:
         log("No named object is ready yet "
             f"(each needs {READY_SIGHTINGS} photos on {READY_DAYS}+ days).")
