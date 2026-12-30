@@ -38,7 +38,7 @@ from .detection_data import FOLDERS, TOGETHER, DetSample
 from .detector import average_precision, build_detector, detect, load_detector, train_detector
 from .daily import MAX_WRONG, MIN_CHECKS
 from .discover import KNOWN, plain
-from .memory import clean_name
+from .memory import clean_name, unique_sightings
 from .objects import OBJECT_NAMES
 
 READY_SIGHTINGS = 30
@@ -80,7 +80,7 @@ def held_back(memory, have=()):
     out = {}
     for name, t in memory.data["things"].items():
         c = class_of(name)
-        auto = sum(1 for s in t["sightings"] if s.get("auto"))
+        auto = sum(1 for s in unique_sightings(t) if s.get("auto") and not s.get("also"))
         if c in OBJECT_NAMES or c in have or not auto:
             continue
         right, wrong = memory.checks(name)
@@ -101,18 +101,29 @@ def class_list(previous, new):
     return out
 
 
-def build_frames(things, store, classes):
-    """Per-frame boxes from the memory: {frame path: {"boxes": [(class, box)], "days": {class: day}}}."""
+def build_frames(things, store, classes, stats=None):
+    """Per-frame boxes from the memory: {frame path: {"boxes": [(class, box)], "days": {class: day}}}.
+
+    Uses every unique sighting, the `also` boxes filled in from other objects' photos included (task 49),
+    so a named thing visible in a photo is not learned as background there, and a photo from a thing's
+    held-back day is held back too. `stats` (a dict) gets "boxes", "filled_in" and "repeats"."""
     frames = {}
+    n = {"boxes": 0, "filled_in": 0, "repeats": 0}
     for name, t in things.items():
         c = class_of(name)
         if c not in classes:
             continue
-        for s in t["sightings"]:
+        rows = unique_sightings(t)
+        n["repeats"] += len(t["sightings"]) - len(rows)
+        for s in rows:
             p = str(Path(store) / s["frame"])
             f = frames.setdefault(p, {"boxes": [], "days": {}})
             f["boxes"].append((c, tuple(s["box"])))
             f["days"].setdefault(c, s["day"])
+            n["boxes"] += 1
+            n["filled_in"] += bool(s.get("also"))
+    if stats is not None:
+        stats.update(n)
     return frames
 
 
@@ -337,7 +348,10 @@ def grow(memory, store, models_dir, gold_dir=None, epochs=12, pretrained=True, d
             f"(each needs {READY_SIGHTINGS} photos on {READY_DAYS}+ days).")
         return {"trained": False, "ready": []}
     classes = class_list(base_classes, new)
-    frames = build_frames(memory.data["things"], store, classes)
+    boxes = {}
+    frames = build_frames(memory.data["things"], store, classes, boxes)
+    log(f"boxes in the training photos: {boxes['boxes']}, of which {boxes['filled_in']} were filled in from "
+        f"other photos' objects; {boxes['repeats']} repeated ones ignored")
     train_s, test_s = split_frames(frames, [c for c in classes if c not in OBJECT_NAMES])
     log(f"Training with {len(classes)} objects ({', '.join(classes)}): "
         f"{len(train_s)} training photos, {len(test_s)} held back")
@@ -377,7 +391,7 @@ def grow(memory, store, models_dir, gold_dir=None, epochs=12, pretrained=True, d
         shutil.copy2(version, current)
     summary = {"trained": True, "version": version.name, "classes": classes, "new": new,
                "held_back_ap": held, "gold_new": new_gold, "gold_current": base_gold,
-               "promoted": ok, "reason": reason, "time": stamp, "replay": replay}
+               "promoted": ok, "reason": reason, "time": stamp, "replay": replay, "boxes": boxes}
     log_path = out_dir / "versions.json"
     rows = json.loads(log_path.read_text()) if log_path.exists() else []
     log_path.write_text(json.dumps(rows + [summary], indent=1, default=plain))

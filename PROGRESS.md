@@ -29,6 +29,24 @@ this PR.
 - Tests: 30 new, 1 adjusted, using made-up fingerprints. I also ran the changed notebook steps on made-up data, not on Colab. All
   tests pass (396 passed, 2 skipped).
 
+**Done: task 49, every named thing gets a box in the photos the detector learns from** (added on top of task 39, same PR)
+- Why: for each thing in a walk, only its 8 best photos were kept. If your thermos was also visible in a photo kept for the lamp,
+  that photo had no thermos box, and the grow notebook would have taught "no thermos here". In made-up walks with 3 things always
+  in view, only about half of them had a box. And "look again" at a walk stored the same photos again on a new day, so one walk
+  could look like several days of photos.
+- **Boxes filled in.** After a walk is sorted, every thing that was recognised or asked about also gets a box in the other kept
+  photos where it was seen. No extra photos are copied. For a question these boxes wait with it and are saved only if you answer
+  with a name. They are marked `also` and never count towards "30 photos on 2+ days".
+- **Each photo counts once.** The same photo with the same box (overlap 90% or more) is counted once, so looking at a walk again
+  adds nothing. This also cleans up repeats already in your memory file; no conversion needed.
+- **The grow notebook says how much it helped**: "boxes in the training photos: N, of which M were filled in from other photos'
+  objects; K repeated ones ignored". The daily notebook's walk line also says how many boxes were filled in.
+- Photos already in your memory stay as they are: the fill-in works while a walk is being processed, so only walks processed
+  from now on get it.
+- No notebook changes for this task.
+- Tests: 8 new; 4 existing tests used the same photo several times to fake "more photos", so they now use different photos.
+  All tests pass (404 passed, 2 skipped).
+
 **Next**
 - 40 (compare a second "same thing" fingerprint), then 41-51 in roadmap order, unless you choose otherwise below.
 
@@ -36,8 +54,7 @@ this PR.
 - **Do tasks 51, 47 and 48 next?** I would, in that order. 51: the learning loop probably throws away most of its good labels
   when your phone moves. 47 and 48: distances are off (upright iPhone photos come out about 13% too close; objects cut off by the
   photo edge get a wrong distance). Say "do 51, 47 and 48 first" if you agree; otherwise I keep the roadmap order.
-- **Wait with the first real grow run until task 49 is done?** I would (same advice as 12-25 and 12-28): until then a named thing
-  can be visible in a training photo without a box, and is taught as "nothing here".
+- ~~Wait with the first real grow run until task 49 is done?~~ Task 49 is done (above), so this no longer applies.
 - Merging also brings in your chat and language-model notebooks (#109, #110, #112, #113). If you do not want one of them in
   `main`, say so before merging.
 - Still open from earlier: "use the credits file" for the photographer split (12-18), SigLIP 2 for naming objects

@@ -123,7 +123,8 @@ def test_process_answer_and_next_day_recognition(tmp_path):
     mem.data["things"]["mug"]["checks"] = {"right": 2, "wrong": 0}
     stats = daily.process_objects(_objects(tmp_path, [[1, 0, 0], [0, 1, 0]]), mem, store, "walk2",
                                   day="2026-12-13", log=lambda *_: None)
-    assert stats == {"recognised": 1, "ignored": 1, "asked": 0, "checks": 0, "dropped": 0, "already_asked": 0}
+    assert stats == {"recognised": 1, "ignored": 1, "asked": 0, "checks": 0, "dropped": 0, "already_asked": 0,
+                     "filled_in": 0}
     assert ObjectMemory(store).counts()["mug"] == (2, 2)
 
 

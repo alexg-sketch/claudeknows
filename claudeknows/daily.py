@@ -225,16 +225,15 @@ def process_objects(objects, mem, store, unit, day=None, per_day=QUESTIONS_PER_D
             waiting[q["maybe_known"]] = waiting.get(q["maybe_known"], 0) + 1
     photos = {n: c[0] for n, c in mem.counts().items()}
     known_classes = set(in_detector) | set(KNOWN.values())
-    checks = []
+    checks, counted = [], []  # counted: (object, owner, tag, kept sightings), stored once its boxes are filled in
     for c in sorted(sure_ones, key=lambda c: (KNOWN.get(c[1], c[1]) in known_classes, -photos.get(c[1], 0))):
         o, owner, sim, margin = c
         if len(checks) < min(CHECKS_PER_RUN, room) and check_due(mem, owner, unit, waiting.get(owner, 0)):
             checks.append(c)
             waiting[owner] = waiting.get(owner, 0) + 1
         else:
-            kept = [{**s, "auto": True, "sim": round(sim, 4), "margin": round(margin, 4)}
-                    for s in _keep_frames(store, unit, o["sightings"])]
-            mem.add(owner, o["_vec"], kept, day=day)
+            tag = {"auto": True, "sim": round(sim, 4), "margin": round(margin, 4)}
+            counted.append((o, owner, tag, [{**s, **tag} for s in _keep_frames(store, unit, o["sightings"])]))
             stats["recognised"] += 1
     qdir = store / "questions"
     qdir.mkdir(parents=True, exist_ok=True)
@@ -273,6 +272,19 @@ def process_objects(objects, mem, store, unit, day=None, per_day=QUESTIONS_PER_D
                    "vec": [round(float(v), 5) for v in o["_vec"]], "skips": 0,
                    "sim": round(sim, 4), "margin": round(margin, 4), **extra})
         stats["asked"] += 1
+    # task 49: every recognised or asked object also gets a box in the photos kept for the others
+    kept_files = {}
+    for o, *_ in counted + chosen:
+        for s in o["sightings"][:MAX_SIGHTINGS]:
+            kept_files[s["photo"]] = str((store / "frames" / unit / Path(s["photo"]).name).relative_to(store))
+    def also(o, tag=None):
+        return [{"frame": kept_files[s["photo"]], "box": s["box"], "walk": unit, "also": True, **(tag or {})}
+                for s in o["sightings"][MAX_SIGHTINGS:] if s["photo"] in kept_files]
+    for q, (o, *_) in zip(qs[len(qs) - len(chosen):], chosen):
+        q["sightings"] += also(o)
+    for o, owner, tag, kept in counted:
+        mem.add(owner, o["_vec"], kept + also(o, tag), day=day)
+    stats["filled_in"] = sum(len(also(o)) for o, *_ in counted + chosen)
     stats["checks"] = len(checks)
     stats["dropped"] = len(candidates) + len(checks) - len(chosen)
     _write(store / "counter.json", {"next_id": next_id})
@@ -281,7 +293,8 @@ def process_objects(objects, mem, store, unit, day=None, per_day=QUESTIONS_PER_D
     log(f"{unit}: {stats['recognised']} recognised, {stats['asked']} new questions "
         f"({stats['checks']} to check what I would have counted by myself), "
         f"{stats['ignored']} ignored, {stats['already_asked']} already asked, "
-        f"{stats['dropped']} less-seen ones not asked")
+        f"{stats['dropped']} less-seen ones not asked; {stats['filled_in']} boxes filled in from other "
+        f"objects' photos")
     return stats
 
 

@@ -152,7 +152,8 @@ def test_limits_order_and_no_room(tmp_path):
     names = [f"thing{i}" for i in range(8)]
     mem = memory_with(tmp_path, *names)
     for i, n in enumerate(names):  # thing7 has the most photos
-        mem.data["things"][n]["sightings"] = [{"frame": "f.jpg", "box": [0, 0, 1, 1], "day": "2026-12-01"}] * i
+        mem.data["things"][n]["sightings"] = [{"frame": f"f{k}.jpg", "box": [0, 0, 1, 1], "day": "2026-12-01"}
+                                              for k in range(i)]  # different photos: repeats count once (task 49)
     vecs = [axis(i) for i in range(8)] + [axis(20 + i) for i in range(45)]
     stats = run(mem, objs(tmp_path, vecs), in_detector=["thing7"])
     qs = daily.load_questions(mem.folder)
@@ -197,7 +198,7 @@ def test_grow_does_not_train_on_an_unchecked_thing(tmp_path, monkeypatch):
                          ["water_bottle", "keys", "shoes"])
     mem = memory_with(tmp_path, "mug")
     for day in ("2026-12-02", "2026-12-03"):
-        mem.add("mug", axis(0), [{"frame": "f.jpg", "box": [0, 0, 1, 1], "walk": "w", "auto": True}], day=day)
+        mem.add("mug", axis(0), [{"frame": f"{day}.jpg", "box": [0, 0, 1, 1], "walk": "w", "auto": True}], day=day)
     lines = []
     assert grow.grow(mem, mem.folder, models, device="cpu", log=lines.append) == {"trained": False, "ready": []}
     assert "mug: waiting" in lines[0] and "0 of the 2 checks" in lines[0]
@@ -233,9 +234,9 @@ def test_look_alikes_are_reported_and_merging_stops_the_questions(tmp_path, monk
 
 def test_merge_keeps_everything_and_the_view_limit(tmp_path):
     mem = ObjectMemory(tmp_path / "store")
-    s = {"frame": "f.jpg", "box": [0, 0, 1, 1], "walk": "w"}
-    mem.add("a", np.stack([axis(0)] * 40), [s], day="2026-12-03")
-    mem.add("b", np.stack([axis(1)] * 40), [s, s], day="2026-12-01")
+    s = [{"frame": f"f{k}.jpg", "box": [0, 0, 1, 1], "walk": "w"} for k in range(3)]
+    mem.add("a", np.stack([axis(0)] * 40), s[:1], day="2026-12-03")
+    mem.add("b", np.stack([axis(1)] * 40), s[1:], day="2026-12-01")
     assert mem.merge("a", "b") and not mem.merge("a", "b") and not mem.merge("b", "b")
     assert mem.counts() == {"b": (3, 2)} and mem.data["things"]["b"]["days"] == ["2026-12-01", "2026-12-03"]
     assert len(mem.owners) == len(mem.vecs) == MAX_VIEWS
