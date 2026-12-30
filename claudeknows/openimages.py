@@ -48,12 +48,16 @@ def _lines(url, opener=urllib.request.urlopen):
 
 def find_candidates(cap, objects=OBJECTS, labels_url=LABELS_URL, boxes_url=BOXES_URL,
                     opener=urllib.request.urlopen, log=print, all_boxes=False,
-                    min_box_side=0.0):
+                    min_box_side=0.0, ignored=None):
     """Return {object: {image_id: box or None}} (box = (x0, x1, y0, y1) in 0..1).
 
     With `all_boxes=True` (object detection) the value is instead the LIST of
     every box in the photo whose sides are at least `min_box_side` (0..1).
+    `ignored` (a dict, only with `all_boxes`; task 29s) is filled with the same-object boxes
+    that were skipped (too thin, group-of, drawing) in the photos that are returned:
+    {object: {image_id: [(x0, x1, y0, y1), ...]}}.
     """
+    skipped = {}
     want = cap * OVERSAMPLE
     label_to_obj = {l: o for o, c in objects.items() for l in c["labels"]}
     labelled = {o: set() for o in objects}
@@ -85,12 +89,16 @@ def find_candidates(cap, objects=OBJECTS, labels_url=LABELS_URL, boxes_url=BOXES
             if obj is None or row[0] == "ImageID":
                 continue
             if row[10] == "1" or row[11] == "1":  # group of objects / drawing
+                if all_boxes and ignored is not None:
+                    skipped.setdefault(obj, {}).setdefault(row[0], []).append(_row_box(row))
                 continue
             if objects[obj]["labels"] and row[0] not in labelled[obj]:
                 continue
-            x0, x1, y0, y1 = (float(row[i]) for i in (4, 5, 6, 7))
+            x0, x1, y0, y1 = _row_box(row)
             if all_boxes:
                 if x1 - x0 < min_box_side or y1 - y0 < min_box_side:
+                    if ignored is not None:
+                        skipped.setdefault(obj, {}).setdefault(row[0], []).append((x0, x1, y0, y1))
                     continue
                 # the file is sorted by photo, so stop only once a photo is complete
                 if (not needs_full and row[0] != last_id
@@ -111,6 +119,35 @@ def find_candidates(cap, objects=OBJECTS, labels_url=LABELS_URL, boxes_url=BOXES
             out[o] = dict(boxes[o])
         else:
             out[o] = {i: None for i in sorted(labelled[o])}
+    if ignored is not None:  # only for photos that also have a kept box
+        ignored.update({o: {i: b for i, b in skipped.get(o, {}).items() if i in boxes[o]}
+                        for o in boxes})
+    return out
+
+
+def _row_box(row):
+    """(x0, x1, y0, y1) of one row of the box file."""
+    return tuple(float(row[i]) for i in (4, 5, 6, 7))
+
+
+def find_ignored(ids, objects=OBJECTS, boxes_url=BOXES_URL, opener=urllib.request.urlopen,
+                 min_box_side=0.0, log=print):
+    """Task 29s, for photos that are already downloaded: `ids` = {object: set of image ids}.
+    Streams the box file once; returns the boxes `find_candidates` would have skipped, in the
+    same form as its `ignored`."""
+    log("scanning the Open Images box file for small/grouped boxes (about 4 minutes)...")
+    box_to_obj = {c["box"]: o for o, c in objects.items() if c["box"] and ids.get(o)}
+    out = {o: {} for o in box_to_obj.values()}
+    if not out:
+        return out
+    for row in csv.reader(_lines(boxes_url, opener)):
+        obj = box_to_obj.get(row[2]) if len(row) > 11 else None
+        if obj is None or row[0] not in ids[obj]:
+            continue
+        x0, x1, y0, y1 = _row_box(row)
+        if (row[10] == "1" or row[11] == "1"
+                or x1 - x0 < min_box_side or y1 - y0 < min_box_side):
+            out[obj].setdefault(row[0], []).append((x0, x1, y0, y1))
     return out
 
 

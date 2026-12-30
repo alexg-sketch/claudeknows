@@ -1,5 +1,200 @@
 # Progress log
 
+## 2026-12-30
+**This includes everything from PRs #102 to #117** (all 16 open pull requests). Merging this one is enough; the others will
+close automatically. Today's branch started from #117 (research 12-30), which already contains the other 15 and the latest
+`main`. `main` has all the code the roadmap marks as done up to 29r and tasks 30-35; 29s, 37, 38 and today's 39 come in with
+this PR.
+
+**Done: task 39, the quiz is more careful about what it counts without asking you**
+- Why: when something in a new walk looked very much like a thing you had named, it was counted as that thing with no question.
+  Those photos are later used to train the detector, so a wrong match would have been taught as true, and nobody would notice.
+- **It must be a clear winner now.** It is only counted by itself if it fits one name clearly better than any other. If "mug" and
+  "bowl" fit almost equally well, it asks "Is this your mug?".
+- **Ignored things too.** If something looks like a thing you told it to ignore, but almost as much like your mug, it asks
+  instead of silently skipping it.
+- **Spot checks.** The first 2 times it would count a thing by itself, it asks you instead. After that it asks about 1 in 10, or
+  every time if more than 20% of the checks were wrong. At most 5 checks per walk, inside the normal 40 questions. Nothing is
+  saved until you answer. If the quiz is already full, the sighting is counted without asking, as before, and marked as such.
+- **Training waits for the checks.** The grow notebook does not train a new thing that has automatically counted photos until 2
+  checks are answered and at most 20% were wrong. It says which things are waiting and why. Things you confirmed only by
+  answering, and photos saved before today, are not held back.
+- **Two names for one thing:** if "mug" and "coffee mug" keep getting in each other's way, the daily notebook says so. Put
+  `{"coffee mug": "mug"}` in its new setting `SAME_THING` to join them. That cannot be split again later.
+- **A fairer score:** "its first guess was right X of Y times" no longer counts "Is this your mug?" questions, where the memory
+  chose the name. Answers from before today don't record which kind they were, so the old ones are still counted.
+- Expect about 2 extra questions per named thing at first.
+- **Not known yet:** how often the "clear winner" rule asks on your real things. The size of the gap needed (0.04) is an estimate
+  from the research notes. The closeness and the gap are now saved with every answer, so it can be tuned later.
+- Tests: 30 new, 1 adjusted, using made-up fingerprints. I also ran the changed notebook steps on made-up data, not on Colab. All
+  tests pass (396 passed, 2 skipped).
+
+**Done: task 49, every named thing gets a box in the photos the detector learns from** (added on top of task 39, same PR)
+- Why: for each thing in a walk, only its 8 best photos were kept. If your thermos was also visible in a photo kept for the lamp,
+  that photo had no thermos box, and the grow notebook would have taught "no thermos here". In made-up walks with 3 things always
+  in view, only about half of them had a box. And "look again" at a walk stored the same photos again on a new day, so one walk
+  could look like several days of photos.
+- **Boxes filled in.** After a walk is sorted, every thing that was recognised or asked about also gets a box in the other kept
+  photos where it was seen. No extra photos are copied. For a question these boxes wait with it and are saved only if you answer
+  with a name. They are marked `also` and never count towards "30 photos on 2+ days".
+- **Each photo counts once.** The same photo with the same box (overlap 90% or more) is counted once, so looking at a walk again
+  adds nothing. This also cleans up repeats already in your memory file; no conversion needed.
+- **The grow notebook says how much it helped**: "boxes in the training photos: N, of which M were filled in from other photos'
+  objects; K repeated ones ignored". The daily notebook's walk line also says how many boxes were filled in.
+- Photos already in your memory stay as they are: the fill-in works while a walk is being processed, so only walks processed
+  from now on get it.
+- No notebook changes for this task.
+- Tests: 8 new; 4 existing tests used the same photo several times to fake "more photos", so they now use different photos.
+  All tests pass (404 passed, 2 skipped).
+
+**Next**
+- 40 (compare a second "same thing" fingerprint), then 41-51 in roadmap order, unless you choose otherwise below.
+
+**For Alex to decide**
+- **Do tasks 51, 47 and 48 next?** I would, in that order. 51: the learning loop probably throws away most of its good labels
+  when your phone moves. 47 and 48: distances are off (upright iPhone photos come out about 13% too close; objects cut off by the
+  photo edge get a wrong distance). Say "do 51, 47 and 48 first" if you agree; otherwise I keep the roadmap order.
+- ~~Wait with the first real grow run until task 49 is done?~~ Task 49 is done (above), so this no longer applies.
+- Merging also brings in your chat and language-model notebooks (#109, #110, #112, #113). If you do not want one of them in
+  `main`, say so before merging.
+- Still open from earlier: "use the credits file" for the photographer split (12-18), SigLIP 2 for naming objects
+  (research 12-13).
+
+Authorship check (`git log --format='%h %an <%ae> | %cn <%ce> | %s'` on `main` and this branch): all commits by Claude
+(noreply@anthropic.com) or Alex (alexg-sketch, merged on GitHub).
+
+## 2026-12-28
+**This includes everything from PRs #102, #103, #104, #105, #106, #107, #108, #109, #110, #111, #112, #113 and #114** (all 13
+open pull requests). Merging this one is enough; the others will close automatically. Today's branch started from #114 (research
+12-28), which already contains the detector and research work and the latest `main`. I then merged in your four chat and
+language-model PRs (#109, #110, #112, #113). `main` has all the code the roadmap marks as done up to 29r and tasks 30-35; 29s,
+37 and today's 38 come in with this PR.
+
+**Done: task 38, learning new things now uses the main training recipe**
+- Why: the "grow" notebook (which teaches the detector things you have named) had its own, simpler training code. It only
+  mirrored photos, and if Colab disconnected, everything was lost.
+- **Same training as the main detector now:** photos are also turned, zoomed, shifted and recoloured, the learning speed
+  starts gently and then falls, and it uses the GPU's faster mode. It still starts from your current model, still practises on
+  the original photos and still paints over spots it is unsure about (task 37).
+- **It survives a disconnect.** Progress is saved in Drive after every round (`my_things/resume.pt`); "Run all" continues from
+  there. The file is deleted once the new model is saved. If the photos or the list of objects changed, it starts fresh, so
+  last week's run is never handed back as a new one.
+- **Honest scores:** the photos held back for testing (each new thing's most recent day) are never used in training, not even to
+  pick the best round. It keeps the last round.
+- The scoring code now also works for models with more than three objects (before, it crashed on the fourth).
+- **One side effect:** the main recipe leaves out a photo if more than 30% of it would be painted over. This now also applies to
+  photos of your new things. The log says how many were skipped.
+- The normal detector's training did not change: I trained the old and new code on the same photos and got exactly the same
+  model. The rule for replacing a model (gold set) did not change either.
+- **Not known yet:** whether new things are recognised better. That needs a real grow run on Colab.
+
+**Also changed: your four chat/language-model notebooks (#109, #110, #112, #113)**
+- This project has a rule, checked by a test: if downloading code or installing libraries fails, "Run all" must stop with a clear
+  message. Those notebooks did not follow it, so two tests failed after merging. I added the same small helper to
+  them; nothing else in them changed. I have not run them on Colab.
+
+- Tests: 9 new, 1 rewritten, 1 adjusted. The full suite passes (366 passed, 2 skipped).
+
+**Next**
+- 39 (check automatic matches in the quiz), then 40-50 in roadmap order, unless you choose otherwise below.
+
+**For Alex to decide**
+- **Do tasks 47 and 48 next?** They fix faults in the distance estimates (upright iPhone photos come out about 13% too close;
+  objects cut off by the photo edge get a wrong distance). They are about your main priority, so I would do them before 39. Say
+  "do 47 and 48 first" if you agree; otherwise I keep the roadmap order.
+- **Wait with the first real grow run until task 49 is done?** I would (same advice as 12-25): until then a named thing can be
+  visible in a training photo without a box, and is taught as "nothing here".
+- **#109, #110, #112 and #113 are included because of your "one PR covers everything" rule.** If you do not want one of them in
+  `main`, say so before merging.
+- Still open from earlier: "use the credits file" for the photographer split (12-18), SigLIP 2 for naming objects
+  (research 12-13).
+
+Authorship check (`git log --format='%h %an <%ae> | %cn <%ce> | %s'` on `main` and this branch): all commits by Claude
+(noreply@anthropic.com) or Alex (alexg-sketch, merged on GitHub).
+
+## 2026-12-25
+**This includes everything from PRs #102, #103, #104, #105 and #106.** Merging this one is enough; the others will close
+automatically. Today's branch started from #106 (research 12-25), which already contains the other four and the latest
+`main`. `main` has all the code the roadmap marks as done up to 29r and tasks 30-35; 29s (from #104), today's 37 and the
+research notes for tasks 46-49 come in with this PR.
+
+**Done: task 37, learning new things should no longer make it forget bottles, keys and shoes**
+- Why: the "grow" notebook teaches the detector things you have named (a lamp, a mug). It trained only on photos of those new
+  things. Any bottle, keys or shoes it wasn't sure about in them was taught as "nothing here", so it could unlearn them.
+- **It now practises on the original photos too.** It takes some of the training photos the learning loop saved in Drive
+  (`claudeknows_models/training_set/`): as many as there are new photos, but at least 100 and at most 600. Gold photos and the
+  normal test photos are left out. If nothing is saved there yet, it says "no original photos to replay" and goes on without.
+- **Each object has its own cut-off.** In the new photos, a bottle, keys or shoes found above that object's own saved cut-off
+  counts as a label (before: 70% sure for all of them). If it is between 30% sure and the cut-off, that spot is painted over
+  with the photo's average colour, so it is not taught as "nothing here". Labelled objects are never painted.
+- The notebook prints one line saying how many photos and boxes were used, and it is saved in `my_things/versions.json`.
+- **Two changes from the research plan.** (1) The plan said to take all keys photos first. In a small run (100 photos) that
+  could leave no bottles or shoes at all, so photos are picked in turns: keys, bottle, shoes, and so on. (2) The grow
+  notebook only reads the saved photo set. It never rebuilds or replaces it, which would be slow and would change what the
+  learning loop trains on.
+- Training can take up to about twice as long when the saved photos are used. The rule for replacing a model (gold set) is
+  unchanged.
+- **Not known yet:** whether this really stops the forgetting. That needs a real grow run on Colab with a gold set.
+- Tests: 9 new, using small made-up photos. The full suite passes (355 passed, 2 skipped).
+
+**Next**
+- 38 (grow runs use the main training recipe), then 39-49 in roadmap order.
+
+**For Alex to decide**
+- **Which task next?** The research notes suggest two that could go before 38. Tasks **47 and 48** fix faults in the distance
+  estimates (upright iPhone photos come out about 13% too close; objects cut off by the photo edge get a wrong distance). They
+  are about your main priority, so I would do them next. Say "do 47 and 48 first" if you agree; otherwise I keep the roadmap order.
+- **Wait with the first real grow run until task 49 is done?** I would. Today a named thing can be visible in a training photo
+  without a box, and is then taught as "nothing here"; 49 fixes that. Everything else can be used as normal.
+- Still open from earlier: "use the credits file" for the photographer split (12-18), SigLIP 2 for naming objects
+  (research 12-13).
+
+Authorship check (`git log --format='%h %an <%ae> | %cn <%ce> | %s'` on `main` and this branch): all commits by Claude
+(noreply@anthropic.com) or Alex (alexg-sketch, merged on GitHub).
+
+## 2026-12-23
+**This includes everything from PRs #102 and #103.** Merging this one is enough; the others will close automatically.
+Today's branch started from #103 (research 12-23), which already contains #102 and the latest `main`. `main` has all the
+code the roadmap marks as done up to 29r and tasks 30-35; today's 29s and the research notes for tasks 46-47 come in
+with this PR.
+
+**Done: task 29s, stop calling real small shoes and bottles "background"**
+- Why: about half of the internet shoe photos also show small shoes (often other people's feet) that we leave out because
+  they are tiny or boxed as a group. They stayed in the photo without a label, so a *correct* detection of one counted as
+  a false alarm in the test, and training taught them as "nothing here".
+- **The list:** the downloader now saves those left-out boxes in `web/ignore_boxes.json`. For photos downloaded earlier,
+  `python -m claudeknows.detection_data ignore-boxes` makes the list (about 4 minutes, once). The spatial notebook and
+  the learning loop run it by themselves when the list is missing. The learning loop keeps the list next to your saved
+  training photos in Drive; the photos themselves don't change. If making it fails, the loop goes on as before.
+- **Scoring (always on):** a detection at least half inside one of those boxes is now neither right nor wrong. This applies
+  to the scores, the score cut-offs, the ranges and the mistake breakdown. `detector report` says how many boxes were
+  ignored per object. Your gold set and the rule for promoting a new model are not changed. The learning loop picks its
+  best training round and cut-offs with the new scoring too.
+- **Scores before and after this change cannot be compared.** The report prints "scoring version 2", and saved experiment
+  results count as out of date and run again.
+- **Training option, off by default:** `--paint-ignored` paints those spots over with the photo's average colour, so they
+  are not taught as background. Labelled objects are never painted; photos that would be painted more than 30% are left
+  out. It is a new optional experiment (6g) in the spatial notebook, which says "turn it on" only if shoes or far objects
+  clearly improve, shoes do not drop and validation does not drop.
+- Checked on real data: in the first part of the real Open Images box file, 798 of 1,600 shoe photos had left-out boxes. On
+  6 downloaded photos both ways of making the list agreed; I looked at 4 of them, and the painted spots sat on the small
+  shoes. Whether painting helps the model is not known yet: that needs the experiment on Colab.
+- Tests: 12 new. All 346 tests pass (2 skipped).
+
+**Next**
+- 37 (stop `grow.py` forgetting bottle/keys/shoes), then 38-47.
+
+**For Alex to decide**
+- The research notes (12-23) suggest doing **task 47** next instead of 37. It fixes two faults in the distance estimates:
+  upright iPhone photos come out about 13% too close, and the distance check drops the lens information. It is small and
+  about your main priority, so I agree. Say "do 47 first" if you want that; otherwise I keep the roadmap order.
+- The optional experiments are now seven "Run all"s instead of six (one more: 6g).
+- Still open from earlier: "use the credits file" for the photographer split (12-18), SigLIP 2 for naming objects
+  (research 12-13).
+
+Authorship check (`git log --format='%h %an <%ae> | %cn <%ce> | %s'` on `main` and this branch): all commits by Claude
+(noreply@anthropic.com) or Alex (alexg-sketch, merged on GitHub). After merging, you can run the notebooks from `main`.
+
 ## 2026-12-21
 **This includes everything from PRs #89, #90, #92, #93, #94, #95, #96, #97 and #99.** Merging this one is enough; the
 others will close automatically. Today's branch started from #99 (research 12-20), which already contains all the other

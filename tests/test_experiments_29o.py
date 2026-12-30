@@ -188,7 +188,7 @@ def test_notebook_defines_experiments_once_seed_first():
     assert "MAX_EXPERIMENTS_PER_RUN = 1" in next(s for s in srcs if s.startswith("EPOCHS ="))
     plan = next(k for k, s in enumerate(srcs) if "EXPERIMENTS = [" in s)
     assert srcs[plan - 1].startswith("## 6a.")
-    names = [n for n in ("seed", "composite", "degrade", "cooldown", "balance", "hide")]
+    names = [n for n in ("seed", "composite", "degrade", "cooldown", "balance", "hide", "paint")]
     pos = [srcs[plan].index(f'("{n}", ') for n in names]
     assert pos == sorted(pos)
     code = "\n".join(srcs)
@@ -206,7 +206,7 @@ class _Shell:
 
 
 def _run_notebook_experiments(tmp_path, monkeypatch, use_drive=True):
-    """Run the 6a-6f cells with a fake shell; Drive is a temp folder. Returns the commands run."""
+    """Run the 6a-6g cells with a fake shell; Drive is a temp folder. Returns the commands run."""
     srcs = _cells()
     first = next(s for s in srcs if "# --- step helper" in s)
     helper = first[first.index("# --- step helper"):first.index("# --- end step helper ---")]
@@ -244,15 +244,15 @@ def test_notebook_runs_one_experiment_per_run_all(tmp_path, monkeypatch, capsys)
     assert "--save-noise" in ran[1] and "--verdict-out" in ran[1] and "--n-tests" not in ran[1]
     assert (exp / "detector_seed.pt").exists() and (exp / "seed_verdict.json").exists()
     out = capsys.readouterr().out
-    assert "This Run all runs: seed" in out and "5 experiments left" in out
+    assert "This Run all runs: seed" in out and "6 experiments left" in out
     ran, _ = _run_notebook_experiments(tmp_path, monkeypatch)
     assert len(ran) == 2 and "--composite 0.3" in ran[0]
-    assert "--n-tests 5" in ran[1] and "--seed-noise" in ran[1] and "--change composite" in ran[1]
+    assert "--n-tests 6" in ran[1] and "--seed-noise" in ran[1] and "--change composite" in ran[1]
     out = capsys.readouterr().out
-    assert "seed (" in out and "4 experiments left" in out
+    assert "seed (" in out and "5 experiments left" in out
 
 
 def test_notebook_without_drive_runs_everything_and_saves_nothing(tmp_path, monkeypatch):
     ran, exp = _run_notebook_experiments(tmp_path, monkeypatch, use_drive=False)
-    assert len(ran) == 12 and not any("--resume" in c or "--verdict-out" in c for c in ran)
+    assert len(ran) == 14 and not any("--resume" in c or "--verdict-out" in c for c in ran)
     assert not exp.exists()

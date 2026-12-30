@@ -9,13 +9,20 @@ trained detector: the same Faster R-CNN MobileNetV3 as `detector.py`.
 Safety rules (same spirit as the learning loop):
 - This trains a SEPARATE model, `claudeknows_models/my_things/my_things.pt`.
   `detector.pt` (bottle / keys / shoes, used by the learning loop) is never touched.
-- It starts from the current model's weights, and the original objects found
-  confidently by the current model in the same photos are kept as labels
-  ("replay"), so it does not forget bottles, keys and shoes.
-- Each new object's photos from its most recent day are held back as a test.
+- It starts from the current model's weights, and is shown the original objects
+  again ("replay", task 37), so it does not forget bottles, keys and shoes:
+  real labelled photos from the frozen training set in Drive (task 29d), plus the
+  original objects the current model finds confidently in the new photos. Ones it
+  is unsure about are painted over, so they are not learned as "nothing here".
+- It trains with the main recipe (`detector.train_detector`, task 38) and continues after a
+  disconnect (`my_things/resume.pt`).
+- Each new object's photos from its most recent day are held back as a test; training never
+  sees them, not even to choose the best epoch.
 - A new version replaces my_things.pt only if it scores no worse than the
   current model on the gold set (the original objects) by more than a small
   margin. Every version is kept, dated.
+- A thing with sightings the quiz counted by itself waits until Alex has checked
+  a few of them (`held_back`, task 39).
 """
 import json
 import random
@@ -23,18 +30,24 @@ import shutil
 import time
 from pathlib import Path
 
-import numpy as np
 import torch
 from PIL import Image
+from torchvision.ops import FrozenBatchNorm2d
 
-from .detector import average_precision, build_detector, detect, load_detector
+from .detection_data import FOLDERS, TOGETHER, DetSample
+from .detector import average_precision, build_detector, detect, load_detector, train_detector
+from .daily import MAX_WRONG, MIN_CHECKS
 from .discover import KNOWN, plain
-from .memory import clean_name
+from .memory import clean_name, unique_sightings
 from .objects import OBJECT_NAMES
 
 READY_SIGHTINGS = 30
 READY_DAYS = 2
-REPLAY_SCORE = 0.7     # original objects the current model finds this confidently are kept as labels
+REPLAY_SCORE = 0.7     # original objects found this confidently are kept as labels (if the model has no own cut-off)
+UNSURE_SCORE = 0.3     # from here up to the cut-off: "unsure", painted over instead of learned as background
+REPLAY_MIN, REPLAY_MAX = 100, 600  # original photos shown again: as many as there are new photos, within these
+REPLAY_ORDER = ("keys", "water_bottle", "shoes")  # rarest first
+REPLAY_ROOT = "data/grow_replay"  # own folder: unpacking replaces whatever is in it
 GOLD_MARGIN = 0.03     # overall gold mAP may drop at most this much
 GOLD_OBJECT_MARGIN = 0.05
 MIN_AP = 0.3           # a new object scoring below this on its held-back day gets a strict cut-off
@@ -61,6 +74,24 @@ def ready_objects(counts, have=(), min_sightings=None, min_days=None):
     return sorted(set(out))
 
 
+def held_back(memory, have=()):
+    """{class: why} for things not in the detector yet whose automatic counts are not checked enough,
+    or were wrong too often. Things confirmed only by answers are never held back."""
+    out = {}
+    for name, t in memory.data["things"].items():
+        c = class_of(name)
+        auto = sum(1 for s in unique_sightings(t) if s.get("auto") and not s.get("also"))
+        if c in OBJECT_NAMES or c in have or not auto:
+            continue
+        right, wrong = memory.checks(name)
+        if right + wrong < MIN_CHECKS:
+            out[c] = (f"{auto} of its photos were counted without asking, and you have answered {right + wrong} of the "
+                      f"{MIN_CHECKS} checks it needs (\"Is this your {name}?\" in the quiz)")
+        elif wrong > MAX_WRONG * (right + wrong):
+            out[c] = f"{wrong} of {right + wrong} checks of its automatic counts were wrong"
+    return out
+
+
 def class_list(previous, new):
     """Stable order: the previous model's classes first, new ones appended."""
     out = list(previous)
@@ -70,18 +101,29 @@ def class_list(previous, new):
     return out
 
 
-def build_frames(things, store, classes):
-    """Per-frame boxes from the memory: {frame path: {"boxes": [(class, box)], "days": {class: day}}}."""
+def build_frames(things, store, classes, stats=None):
+    """Per-frame boxes from the memory: {frame path: {"boxes": [(class, box)], "days": {class: day}}}.
+
+    Uses every unique sighting, the `also` boxes filled in from other objects' photos included (task 49),
+    so a named thing visible in a photo is not learned as background there, and a photo from a thing's
+    held-back day is held back too. `stats` (a dict) gets "boxes", "filled_in" and "repeats"."""
     frames = {}
+    n = {"boxes": 0, "filled_in": 0, "repeats": 0}
     for name, t in things.items():
         c = class_of(name)
         if c not in classes:
             continue
-        for s in t["sightings"]:
+        rows = unique_sightings(t)
+        n["repeats"] += len(t["sightings"]) - len(rows)
+        for s in rows:
             p = str(Path(store) / s["frame"])
             f = frames.setdefault(p, {"boxes": [], "days": {}})
             f["boxes"].append((c, tuple(s["box"])))
             f["days"].setdefault(c, s["day"])
+            n["boxes"] += 1
+            n["filled_in"] += bool(s.get("also"))
+    if stats is not None:
+        stats.update(n)
     return frames
 
 
@@ -98,17 +140,91 @@ def split_frames(frames, new_classes):
     return train, test
 
 
-def add_replay(samples, base_model, base_classes, score=REPLAY_SCORE, iou_max=0.3):
-    """Add the current model's confident original-object boxes to each sample (no overlap with labels)."""
+def add_replay(samples, base_model, base_classes, cuts=None, iou_max=0.3):
+    """Find the original objects in the new photos with the current model.
+
+    Scores from each object's cut-off (`cuts`, default the model's saved ones, else REPLAY_SCORE)
+    up become labels, unless they overlap one already there. Scores from UNSURE_SCORE to the
+    cut-off are "unsure". Returns (samples with the extra labels, {path: [unsure boxes]})."""
     from .discover import iou
-    out = []
+    cuts = getattr(base_model, "thresholds", {}) if cuts is None else cuts
+    cut = {c: cuts.get(c, REPLAY_SCORE) for c in OBJECT_NAMES}
+    out, unsure = [], {}
     for path, boxes in samples:
         with Image.open(path) as im:
-            found = detect(base_model, im.convert("RGB"), base_classes, min_score=score)
-        extra = [(f["label"], tuple(f["box"])) for f in found
-                 if f["label"] in OBJECT_NAMES and all(iou(f["box"], b) < iou_max for _, b in boxes)]
+            found = detect(base_model, im.convert("RGB"), base_classes,
+                           min_score=min(UNSURE_SCORE, *cut.values()))
+        found = [f for f in found if f["label"] in OBJECT_NAMES]
+        extra = [(f["label"], tuple(f["box"])) for f in found if f["score"] >= cut[f["label"]]
+                 and all(iou(f["box"], b) < iou_max for _, b in boxes)]
         out.append((path, list(boxes) + extra))
+        maybe = [tuple(f["box"]) for f in found if UNSURE_SCORE <= f["score"] < cut[f["label"]]]
+        if maybe:
+            unsure[path] = maybe
+    return out, unsure
+
+
+def paint_boxes(samples, unsure):
+    """Keep only the unsure boxes that will really be painted (not mostly under a label, same
+    rule as `detection_data.paint_mask`), so the count in the log is the true one."""
+    from .detection_data import PAINT_KEEP_OVERLAP
+    out = {}
+    for path, boxes in samples:
+        keep = []
+        for u in unsure.get(path, ()):
+            area = (u[2] - u[0]) * (u[3] - u[1])
+            over = [max(0.0, min(u[2], b[2]) - max(u[0], b[0])) * max(0.0, min(u[3], b[3]) - max(u[1], b[1]))
+                    for _, b in boxes]
+            if area > 0 and all(o <= PAINT_KEEP_OVERLAP * area for o in over):
+                keep.append(u)
+        if keep:
+            out[path] = keep
     return out
+
+
+def pick_replay(samples, n, seed=0):
+    """`n` original photos (DetSamples) as [(path, boxes)]: one with keys, one with a bottle, one
+    with shoes, and so on, keys first; when an object runs out the others fill up the rest.
+    (Taking every keys photo first would leave a small run with no bottles or shoes at all.)"""
+    piles = {o: [] for o in REPLAY_ORDER}
+    for s in sorted(samples, key=lambda s: str(s.path)):
+        has = {c for c, _ in s.boxes}
+        rarest = next((o for o in REPLAY_ORDER if o in has), None)
+        if rarest:
+            piles[rarest].append((str(s.path), list(s.boxes)))
+    rng = random.Random(seed)
+    for pile in piles.values():
+        rng.shuffle(pile)
+    out = []
+    while len(out) < n and any(piles.values()):
+        for o in REPLAY_ORDER:
+            if piles[o] and len(out) < n:
+                out.append(piles[o].pop())
+    return out
+
+
+def original_photos(models_dir, gold_dir=None, root=REPLAY_ROOT, log=print):
+    """The frozen original training photos (task 29d) as DetSamples; [] if there are none.
+
+    Only reads the saved set: unlike `loop.prepare_training_photos` it never rebuilds or replaces
+    it. Gold photos and the normal test photos are left out, as in the learning loop."""
+    from .detection_data import scan_detection, scene_groups, split_detection
+    from .gold import load_gold, remove_gold
+    from .loop import SNAPSHOT_MANIFEST, SNAPSHOT_SUBDIR, restore_snapshot
+    snap = Path(models_dir) / SNAPSHOT_SUBDIR
+    if not (snap / SNAPSHOT_MANIFEST).is_file():
+        log("no original photos to replay (as before)")
+        return []
+    why = restore_snapshot(snap, root, json.loads((snap / SNAPSHOT_MANIFEST).read_text()))
+    if why:
+        log(f"no original photos to replay (as before): {why}")
+        return []
+    samples, _ = scan_detection(root)
+    gold = load_gold(gold_dir) if gold_dir else None
+    if gold:
+        samples = remove_gold(samples, gold, log)
+    quiet = lambda *_: None
+    return split_detection(samples, scenes=scene_groups(samples, log=quiet), min_own_test=1, log=quiet)[0]
 
 
 def expand_head(model, base_state, base_classes, classes):
@@ -133,51 +249,37 @@ def expand_head(model, base_state, base_classes, classes):
     return model
 
 
-def _tensor(path, boxes, classes, flip):
-    with Image.open(path) as im:
-        im = im.convert("RGB")
-    w, h = im.size
-    t = torch.from_numpy(np.asarray(im, dtype=np.float32) / 255.0).permute(2, 0, 1)
-    b = torch.tensor([[x0 * w, y0 * h, x1 * w, y1 * h] for _, (x0, y0, x1, y1) in boxes],
-                     dtype=torch.float32).reshape(-1, 4)
-    if flip:
-        t = t.flip(-1)
-        b = torch.stack([w - b[:, 2], b[:, 1], w - b[:, 0], b[:, 3]], 1) if len(b) else b
-    labels = torch.tensor([classes.index(c) + 1 for c, _ in boxes], dtype=torch.int64)
-    return t, {"boxes": b, "labels": labels}
+def det_samples(samples, unsure=None):
+    """[(path, boxes)] as DetSamples for `train_detector`; `unsure` boxes become `ignore` (painted)."""
+    unsure = unsure or {}
+    return [DetSample(path=Path(p), label=FOLDERS.index(TOGETHER), source="own", group=str(p), folder=TOGETHER,
+                      boxes=tuple(boxes), by="grow", ignore=tuple(unsure.get(p, ()))) for p, boxes in samples]
 
 
-def train(model, samples, classes, epochs=12, batch_size=4, lr=0.005, device=None, seed=0,
-          max_batches=None, log=print):
-    """Plain fine-tuning: SGD + cosine decay, random mirror. Returns per-epoch mean loss."""
-    device = device or ("cuda" if torch.cuda.is_available() else "cpu")
-    model.to(device).train()
-    params = [p for p in model.parameters() if p.requires_grad]
-    opt = torch.optim.SGD(params, lr=lr, momentum=0.9, weight_decay=1e-4)
-    steps = max(1, epochs * -(-len(samples) // batch_size))
-    sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, steps)
-    rng = random.Random(seed)
-    history = []
-    for ep in range(epochs):
-        order = list(samples)
-        rng.shuffle(order)
-        losses = []
-        for b, i in enumerate(range(0, len(order), batch_size)):
-            if max_batches is not None and b >= max_batches:
-                break
-            batch = [_tensor(p, bx, classes, rng.random() < 0.5) for p, bx in order[i:i + batch_size]]
-            imgs = [t.to(device) for t, _ in batch]
-            tgts = [{k: v.to(device) for k, v in tg.items()} for _, tg in batch]
-            loss = sum(model(imgs, tgts).values())
-            opt.zero_grad()
-            loss.backward()
-            torch.nn.utils.clip_grad_norm_(params, 10.0)
-            opt.step()
-            sched.step()
-            losses.append(float(loss.detach()))
-        history.append(float(np.mean(losses)) if losses else 0.0)
-        log(f"  epoch {ep + 1}/{epochs}: loss {history[-1]:.3f}")
-    return model.eval(), history
+def train(model, samples, classes, epochs=12, batch_size=4, lr=None, device=None, seed=0,
+          max_batches=None, log=print, unsure=None, resume_path=None):
+    """Task 38: train with the main recipe (`detector.train_detector`), starting from `model`'s weights.
+
+    Returns (trained model, per-epoch mean loss); `model` itself is not changed. `unsure`:
+    {path: [boxes]} to paint over (see `add_replay`). `lr` None = the main recipe's rate.
+    `resume_path`: progress is saved there after every epoch and kept after a normal finish; the
+    caller deletes it once the model is saved.
+    There are no validation photos on purpose: choosing the best epoch on the held-back day would
+    make its score too good, so the last epoch is kept. Warm-up is at most 10% of the steps,
+    because a small run has only a few hundred."""
+    data = det_samples(samples, unsure)
+    per_epoch = -(-len(data) // batch_size)
+    if max_batches is not None:
+        per_epoch = min(per_epoch, max_batches)
+    # COCO-pretrained detectors have frozen batch norm: rebuild the same kind as `model`
+    frozen = any(isinstance(m, FrozenBatchNorm2d) for m in model.modules())
+    t = model.transform
+    trained, history = train_detector(
+        data, epochs=epochs, batch_size=batch_size, lr=lr, pretrained=frozen, max_batches=max_batches,
+        device=device, log=log, seed=seed, val_samples=None, warmup=min(200, epochs * per_epoch // 10),
+        init_state=model.state_dict(), resume_path=str(resume_path) if resume_path else None,
+        keep_resume=True, paint_ignored=True, classes=classes, image_size=(t.min_size[0], t.max_size))
+    return trained.eval(), history
 
 
 def score(model, samples, classes, names):
@@ -226,7 +328,7 @@ def save_checkpoint(model, path, classes, history=(), thresholds=None, extra=Non
 
 
 def grow(memory, store, models_dir, gold_dir=None, epochs=12, pretrained=True, device=None,
-         max_batches=None, log=print):
+         max_batches=None, log=print, replay_root=REPLAY_ROOT):
     """Train a new my_things version if any named object is ready. Returns a summary dict."""
     models_dir = Path(models_dir)
     out_dir = models_dir / "my_things"
@@ -237,21 +339,41 @@ def grow(memory, store, models_dir, gold_dir=None, epochs=12, pretrained=True, d
     base, base_classes = load_detector(base_path, device)
     have = [c for c in base_classes if c not in OBJECT_NAMES]
     new = ready_objects(memory.counts(), have)
+    unchecked = {c: why for c, why in held_back(memory, have).items() if c in new}
+    for c, why in unchecked.items():
+        log(f"{c}: waiting, {why}")
+    new = [c for c in new if c not in unchecked]
     if not new:
         log("No named object is ready yet "
             f"(each needs {READY_SIGHTINGS} photos on {READY_DAYS}+ days).")
         return {"trained": False, "ready": []}
     classes = class_list(base_classes, new)
-    frames = build_frames(memory.data["things"], store, classes)
+    boxes = {}
+    frames = build_frames(memory.data["things"], store, classes, boxes)
+    log(f"boxes in the training photos: {boxes['boxes']}, of which {boxes['filled_in']} were filled in from "
+        f"other photos' objects; {boxes['repeats']} repeated ones ignored")
     train_s, test_s = split_frames(frames, [c for c in classes if c not in OBJECT_NAMES])
     log(f"Training with {len(classes)} objects ({', '.join(classes)}): "
         f"{len(train_s)} training photos, {len(test_s)} held back")
-    train_s = add_replay(train_s, base, base_classes)
+    n_new, n_labels = len(train_s), sum(len(b) for _, b in train_s)
+    train_s, unsure = add_replay(train_s, base, base_classes)
+    unsure = paint_boxes(train_s, unsure)
+    replay = {"boxes": sum(len(b) for _, b in train_s) - n_labels,
+              "unsure_painted": sum(map(len, unsure.values()))}
+    originals = pick_replay(original_photos(models_dir, gold_dir, replay_root, log),
+                            min(REPLAY_MAX, max(REPLAY_MIN, n_new)))
+    train_s = train_s + originals
+    replay["photos"] = len(originals)
+    replay["with"] = {o: sum(any(c == o for c, _ in b) for _, b in originals) for o in REPLAY_ORDER}
+    log(f"replay: {len(originals)} original photos ("
+        + ", ".join(f"{o} {k}" for o, k in replay["with"].items())
+        + f"), {replay['boxes']} replay boxes, {replay['unsure_painted']} unsure boxes painted")
     model = build_detector(len(classes), pretrained=pretrained, min_size=base.transform.min_size[0],
                            max_size=base.transform.max_size)
     expand_head(model, base.state_dict(), base_classes, classes)
+    resume = out_dir / "resume.pt"
     model, history = train(model, train_s, classes, epochs=epochs, device=device,
-                           max_batches=max_batches, log=log)
+                           max_batches=max_batches, log=log, unsure=unsure, resume_path=resume)
     held = score(model, test_s, classes, [c for c in classes if c not in OBJECT_NAMES]) if test_s else {}
     gold = gold_as_samples(gold_dir) if gold_dir else []
     new_gold = score(model, gold, classes, OBJECT_NAMES) if gold else {}
@@ -264,11 +386,12 @@ def grow(memory, store, models_dir, gold_dir=None, epochs=12, pretrained=True, d
     version = out_dir / f"my_things_{stamp}.pt"
     save_checkpoint(model, version, classes, history, thresholds,
                     {"held_back_ap": held, "gold": new_gold, "promoted": ok})
+    resume.unlink(missing_ok=True)  # only now: a crash before this keeps the training
     if ok:
         shutil.copy2(version, current)
     summary = {"trained": True, "version": version.name, "classes": classes, "new": new,
                "held_back_ap": held, "gold_new": new_gold, "gold_current": base_gold,
-               "promoted": ok, "reason": reason, "time": stamp}
+               "promoted": ok, "reason": reason, "time": stamp, "replay": replay, "boxes": boxes}
     log_path = out_dir / "versions.json"
     rows = json.loads(log_path.read_text()) if log_path.exists() else []
     log_path.write_text(json.dumps(rows + [summary], indent=1, default=plain))

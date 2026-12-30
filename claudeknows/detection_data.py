@@ -46,6 +46,9 @@ SOURCES = ("web", "own")
 BOXES_FILE = "boxes.json"
 DISTANCES_FILE = "distances.json"
 SPLIT_VERSION = 2  # 2 = one photographer's internet photos stay on one side (task 29q)
+EVAL_VERSION = 2  # 2 = detections on Open Images' small/grouped boxes are ignored (task 29s)
+IGNORE_FILE = "ignore_boxes.json"  # in web/: same-object boxes left out of boxes.json (task 29s)
+IGNORE_CACHE = "_ignored.json"
 DIST_NAME = re.compile(
     r"^(?P<obj>water_bottle|keys|shoes)[ _-]+(?P<m>\d+(?:[.,]\d+)?)\s*m(?![a-z])", re.I)
 
@@ -156,18 +159,70 @@ def download_all(out="data/detection", cap=300, objects=None, credits=True, log=
     cands = json.loads(cache.read_text()) if cache.exists() else None
     if cands is not None and not all(o in cands for o in objects):
         cands = None
+    skipped_cache = web / IGNORE_CACHE
     if cands is None:
+        skipped = {}
         # keys have no boxes in Open Images: whole-photo labels, boxed later (task 19)
         cands = openimages.find_candidates(cap, objects, log=log, all_boxes=True,
-                                           min_box_side=MIN_BOX_SIDE)
+                                           min_box_side=MIN_BOX_SIDE, ignored=skipped)
         cands = {o: {i: (b or []) for i, b in v.items()} for o, v in cands.items()}
+        skipped_cache.write_text(json.dumps(skipped))
         cache.write_text(json.dumps(cands))
     saved = {o: download_object(o, cands[o], web / o, cap, log=log) for o in objects}
+    if skipped_cache.exists():  # else: an older download; `ignore-boxes` makes the file
+        write_ignore_boxes(web, json.loads(skipped_cache.read_text()), log=log)
     if negatives:
         saved[NEGATIVE] = download_negatives(out, negatives, log=log)
     if credits:
         openimages.write_credits(web, saved, log=log)
     return saved
+
+
+def write_ignore_boxes(web, skipped, log=print):
+    """Task 29s: `web/ignore_boxes.json` = {"<folder>/<file>.jpg": [[x0, y0, x1, y1], ...]} for the
+    photos present. `skipped` is `openimages.find_candidates`' `ignored`. Returns the dict."""
+    web, table = Path(web), {}
+    for folder, by_id in skipped.items():
+        for i, boxes in sorted(by_id.items()):
+            if boxes and (web / folder / f"{i}.jpg").exists():
+                table[f"{folder}/{i}.jpg"] = [[x0, y0, x1, y1] for x0, x1, y0, y1 in boxes]
+    tmp = web / (IGNORE_FILE + ".tmp")
+    tmp.write_text(json.dumps(table, indent=0, sort_keys=True))
+    tmp.replace(web / IGNORE_FILE)
+    log(f"small/grouped boxes from Open Images to ignore: {sum(map(len, table.values()))} "
+        f"in {len(table)} photos")
+    return table
+
+
+def make_ignore_boxes(root="data/detection", boxes_url=openimages.BOXES_URL,
+                      opener=openimages.urllib.request.urlopen, log=print):
+    """Task 29s, for photos downloaded before `ignore_boxes.json` existed: stream the Open Images
+    box file once and write it."""
+    web = Path(root) / "web"
+    ids = {o: {f.stem for f in (web / o).glob("*.jpg")}
+           for o, c in openimages.OBJECTS.items() if c["box"]}
+    if not any(ids.values()):
+        log("no internet photos with Open Images boxes here: nothing to do")
+        return {}
+    return write_ignore_boxes(web, openimages.find_ignored(
+        ids, boxes_url=boxes_url, opener=opener, min_box_side=MIN_BOX_SIDE, log=log), log=log)
+
+
+_WARNED_NO_IGNORE = set()
+NO_IGNORE_LIST = ("no ignore list: small unlabelled objects in internet photos count as background "
+                  "(as before)")
+
+
+def load_ignore_boxes(web_dir, log=print):
+    """{"<folder>/<file>.jpg": [box, ...]} from `web/ignore_boxes.json`; {} (said once) if missing."""
+    f = Path(web_dir) / IGNORE_FILE
+    try:
+        return json.loads(f.read_text())
+    except (OSError, ValueError):
+        if str(web_dir) not in _WARNED_NO_IGNORE:
+            _WARNED_NO_IGNORE.add(str(web_dir))
+            log(NO_IGNORE_LIST)
+        return {}
 
 
 def download_negatives(out="data/detection", cap=120, log=print):
@@ -252,6 +307,7 @@ class DetSample:
     folder: str  # object name or "together"
     boxes: tuple  # ((class_name, (x0, y0, x1, y1)), ...) as fractions
     by: str  # who drew the boxes
+    ignore: tuple = ()  # boxes of the folder's object that are neither labelled nor background (29s)
 
 
 def scan_detection(root="data/detection", boxed_only=True):
@@ -262,6 +318,7 @@ def scan_detection(root="data/detection", boxed_only=True):
     """
     root = Path(root)
     samples, pending = [], 0
+    ignore = None  # read only when there are internet photos with Open Images boxes
     for source in SOURCES:
         for label, folder in enumerate(FOLDERS):
             d = root / source / folder
@@ -275,8 +332,13 @@ def scan_detection(root="data/detection", boxed_only=True):
                     if boxed_only:
                         continue
                 boxes = tuple((b["label"], tuple(b["box"])) for b in entry["boxes"])
+                skip = ()
+                if source == "web" and entry["by"] == "openimages":
+                    if ignore is None:
+                        ignore = load_ignore_boxes(root / "web")
+                    skip = tuple(tuple(b) for b in ignore.get(f"{folder}/{name}", ()))
                 samples.append(DetSample(d / name, label, source, _group_of(d / name),
-                                         folder, boxes, entry["by"]))
+                                         folder, boxes, entry["by"], skip))
     return samples, pending
 
 
@@ -503,17 +565,66 @@ def load_distance_photos(root="data/detection"):
             if (d / n).exists()]
 
 
+PAINT_GROW = 0.10  # an ignore box is painted 10% bigger on every side (at least PAINT_MIN_PX)
+PAINT_MIN_PX = 2
+PAINT_KEEP_OVERLAP = 0.20  # not painted if a labelled box covers more than this share of it
+PAINT_MAX_AREA = 0.30  # photos that would be painted more than this are left out of training
+
+
+def paint_mask(sample, w, h):
+    """Task 29s: boolean h x w array of the pixels to paint over: every ignore box, grown, except
+    ignore boxes mostly under a labelled box; labelled boxes themselves are never painted.
+    Returns (mask, number of ignore boxes painted), or (None, 0) if there is nothing to paint."""
+    import math
+    import numpy as np
+    mask, n = np.zeros((h, w), dtype=bool), 0
+    for x0, y0, x1, y1 in sample.ignore:
+        area = (x1 - x0) * (y1 - y0)
+        if any(max(0.0, min(x1, b[2]) - max(x0, b[0])) * max(0.0, min(y1, b[3]) - max(y0, b[1]))
+               > PAINT_KEEP_OVERLAP * area for _, b in sample.boxes):
+            continue
+        gx = max(PAINT_MIN_PX, PAINT_GROW * (x1 - x0) * w)
+        gy = max(PAINT_MIN_PX, PAINT_GROW * (y1 - y0) * h)
+        mask[max(0, math.floor(y0 * h - gy)):max(0, math.ceil(y1 * h + gy)),
+             max(0, math.floor(x0 * w - gx)):max(0, math.ceil(x1 * w + gx))] = True
+        n += 1
+    if not n:
+        return None, 0
+    for _, (x0, y0, x1, y1) in sample.boxes:
+        mask[max(0, math.floor(y0 * h)):math.ceil(y1 * h),
+             max(0, math.floor(x0 * w)):math.ceil(x1 * w)] = False
+    return mask, n
+
+
+def paintable_samples(samples, log=print):
+    """Task 29s: the training photos without those where painting would cover more than 30%."""
+    kept, boxes, photos, skipped = [], 0, 0, 0
+    for s in samples:
+        if s.ignore:
+            with Image.open(s.path) as im:
+                mask, n = paint_mask(s, *im.size)
+            if n and mask.mean() > PAINT_MAX_AREA:
+                skipped += 1
+                continue
+            boxes, photos = boxes + n, photos + (n > 0)
+        kept.append(s)
+    log(f"painted {boxes} small/grouped boxes in {photos} training photos, skipped {skipped} photos")
+    return kept
+
+
 class DetectionDataset(Dataset):
     """(image tensor 3xHxW in 0..1, target) pairs in torchvision detection format.
 
     target = {"boxes": float[N, 4] pixels (x0, y0, x1, y1), "labels": int64[N]},
     labels 1..3 for water_bottle / keys / shoes (0 is torchvision's background).
+    `paint_ignored` (task 29s, training only) fills each photo's ignore boxes with its mean colour.
     """
 
-    def __init__(self, samples, classes=OBJECT_NAMES, transform=None):
+    def __init__(self, samples, classes=OBJECT_NAMES, transform=None, paint_ignored=False):
         self.samples = list(samples)
         self.classes = tuple(classes)
         self.transform = transform
+        self.paint_ignored = paint_ignored
 
     def __len__(self):
         return len(self.samples)
@@ -526,6 +637,10 @@ class DetectionDataset(Dataset):
         boxes = [[x0 * w, y0 * h, x1 * w, y1 * h] for _, (x0, y0, x1, y1) in s.boxes]
         labels = [self.classes.index(name) + 1 for name, _ in s.boxes]
         tensor = torch.from_numpy(np.asarray(img, dtype=np.float32) / 255.0).permute(2, 0, 1)
+        if self.paint_ignored and s.ignore:
+            mask, n = paint_mask(s, w, h)
+            if n:
+                tensor = torch.where(torch.from_numpy(mask), tensor.mean((1, 2), keepdim=True), tensor)
         target = {"boxes": torch.tensor(boxes, dtype=torch.float32).reshape(-1, 4),
                   "labels": torch.tensor(labels, dtype=torch.int64)}
         if self.transform:
@@ -579,6 +694,9 @@ def main(argv=None):
     i.add_argument("drive_dir", help="folder such as claudeknows_photos/")
     i.add_argument("--root", default="data/detection")
     i.add_argument("--fps", type=float, default=2.0)
+    g = sub.add_parser("ignore-boxes", help="photos downloaded before task 29s: list the small/grouped "
+                                            "Open Images boxes so they stop counting as background")
+    g.add_argument("--root", default="data/detection")
     s = sub.add_parser("summary", help="show what is in the dataset")
     s.add_argument("--root", default="data/detection")
     a = p.parse_args(argv)
@@ -586,6 +704,8 @@ def main(argv=None):
         download_all(a.out, a.cap, a.objects, credits=not a.no_credits, negatives=a.negatives)
     elif a.cmd == "import":
         import_own_detection(a.drive_dir, a.root, a.fps)
+    elif a.cmd == "ignore-boxes":
+        make_ignore_boxes(a.root)
     else:
         samples, pending = scan_detection(a.root)
         train, test = split_detection(samples, scenes=scene_groups(samples), min_own_test=1)

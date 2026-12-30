@@ -118,11 +118,13 @@ def test_process_answer_and_next_day_recognition(tmp_path):
     assert daily.answer(store, qs[1]["id"], "not_a_thing") == "won't ask about this again"
     assert daily.load_questions(store) == []
     assert daily.guess_accuracy(store) == (1, 1)
-    # next day: the mug is counted without a question, the ignored thing is skipped
+    # next day: the (already checked, task 39) mug is counted without a question, the ignored thing is skipped
     mem = ObjectMemory(store)
+    mem.data["things"]["mug"]["checks"] = {"right": 2, "wrong": 0}
     stats = daily.process_objects(_objects(tmp_path, [[1, 0, 0], [0, 1, 0]]), mem, store, "walk2",
                                   day="2026-12-13", log=lambda *_: None)
-    assert stats == {"recognised": 1, "ignored": 1, "asked": 0, "dropped": 0, "already_asked": 0}
+    assert stats == {"recognised": 1, "ignored": 1, "asked": 0, "checks": 0, "dropped": 0, "already_asked": 0,
+                     "filled_in": 0}
     assert ObjectMemory(store).counts()["mug"] == (2, 2)
 
 
