@@ -3,6 +3,79 @@
 Daily notes from the research advisor. The dev routine reads the roadmap tasks tagged
 `[research YYYY-MM-DD]`; this file holds the reasoning and sources behind them.
 
+## 2026-12-30
+
+**Summary.** Fifteen pull requests are open. I started from #116 (research 12-29), which contains all the others. I re-checked **task 41** (link sightings in
+neighbouring photos) and found that its main assumption is wrong: "an object barely moves between neighbouring photos". Our photos are half a second to a second apart,
+and when the *phone* moves, everything in the picture moves. **The same assumption is already in the finished learning loop** (`selflabel.steady`, task 26, and the
+question grouping, task 29c). In a simulated walk the loop therefore throws away most correct labels. One new task (**51**) fixes it, and **task 41 is corrected** to
+use the same fix. No new detector or metres model worth switching to was found.
+
+### Recommendations
+
+**1. Allow for camera movement in the learning loop (new task 51).**
+- What: before comparing boxes in two photos, work out how the whole picture shifted (match small details, "ORB features", between them; fit one transformation) and move the box along.
+  Trackers call this camera motion compensation; BoT-SORT made it popular.
+- Test: I drew a simple 3D room (furniture, 25 objects) and "walked" a phone camera through it at 2 photos per second, then ran the **real** `label_walk` code with two nearly perfect
+  labellers. 3 walks of 25 seconds per row:
+
+  | Camera | Photos used for training, today | With the fix | Correct-looking boxes kept, today -> fix |
+  | --- | --- | --- | --- |
+  | almost still | 39% | 81% | 266 -> 407 |
+  | walking round, aimed at an object | 5% | 56% | 184 -> 632 |
+  | turning slowly (about 10 degrees/s) | 1% | 49% | 42 -> 468 |
+  | turning normally (about 20 degrees/s) | 3% | 39% | 15 -> 363 |
+
+  With added blur and noise: 0-5% -> 39-56% for the three moving cases. With bare walls as well: 0-8% -> 21-56% (still: 30% -> 62%).
+- Small (far) objects suffer most. In a separate run of `steady` alone, 2-8% of correct small boxes passed while moving, 78-93% with the fix. So today's rule favours big objects filmed standing still, the
+  opposite of "near or far, any angle".
+- Does it still stop mistakes? False boxes appearing in one photo only passed 0-2% of the time with the fix (0% today). **But** a mistake both labellers repeat at the same spot was often
+  removed by accident while moving, and will now pass, as it already does when the camera is still. The two-labeller rule, the 3 spot checks per walk and the gold set remain the guards.
+- At very fast turning (about 40 degrees/s) only 47% of correct boxes passed; the best possible was 58%, because objects leave the picture.
+- Expected gain: many more usable training photos from the same walks, and more varied ones; fewer pointless questions. No accuracy number promised. Effort: ~150 lines + tests. Cost: ~0.1 s per
+  photo on a CPU. Risk: low to medium. Licence: OpenCV Apache-2.0, already installed; own code, nothing copied from BoT-SORT.
+- Limits: a drawn room, not real footage; labellers more reliable than real ones; nothing moves in the room but the camera. The numbers on Alex's walks will differ. I tried a throwaway version; the task is
+  not built. The new log line shows the true effect.
+- How: see task 51.
+
+**2. Correct the plan for task 41.**
+- Same room, 1 photo per second, as the open-world notebook does. Share of true "same object in the next photo" pairs found by position (IoU >= 0.2), before the look-alike check:
+
+  | Camera | Old plan | With movement |
+  | --- | --- | --- |
+  | almost still | 40% | 100% |
+  | walking round an object | 27-30% | 97% |
+  | turning slowly / normally / fast | 8% / 2-3% / 2% | 98% / 91-93% / 73% |
+
+  While moving, 38-93% of the old plan's position matches were with the wrong object (0-4% with movement). The look-alike check would stop many of those, but not two similar things side by side.
+- Effect on grouping, with made-up fingerprints that change with the viewing angle, 112 real objects: today 127-136 groups, old plan 121-128, corrected plan 116-123. No wrong merges in any. So a modest gain,
+  which is why 51 comes first.
+- How: see task 41. It now needs 51's `motion.py`. The leftover mention of `_id_vec` (dropped on 12-29) is removed.
+
+### Considered but not recommended
+- **Low-frame-rate trackers (SORT-LFR, Jan 2026; StableTrack; Ultralytics Tracker, Dec 2026):** they confirm that plain overlap fails when photos are far apart in time. Full trackers are more than we need; Ultralytics' code is usually AGPL-3.0, so check before any use.
+- **Taking more photos per second instead:** overlap would improve, but OWLv2 would run many times more often on free Colab.
+- **RF-DETR 1.14.2 (28 Dec):** still the newest; nothing to change.
+- **NTIRE 2026 few-shot detection challenge:** the search summary describes teams adding generated pictures and repeated self-labelling. Generated pictures need large models; self-labelling is what 51 repairs.
+- **FARM (robot memory, updated 28 Dec 2026):** stores several cut-outs from different angles per object, not one average. Supports keeping varied views (task 41). Judged from a search summary only.
+- **Werea-2-Depth (indoor metres model):** CC BY-NC 4.0, non-commercial.
+- **Small metres models:** still nothing new with a clear permissive licence.
+
+### For Alex to decide
+- **Do task 51 first, before 39?** I would: it affects every walk the learning loop uses. Then 47 and 48 (distance fixes). Without an answer the dev routine keeps the roadmap order.
+- Still open: 47 and 48 before 39 (12-23, 12-24), then 50 (12-26); wait with the first real grow run until 49 (12-25), and preferably 39; task 46 sooner (12-22); licence of the metres model
+  before selling (12-26); Sparrow for the Pi (12-24); SigLIP 2 for naming (12-13) and as a third column in task 40 (12-16); a newer Qwen in the comparison (12-20); stricter promotion rule after task 44 (12-19).
+
+### Sources
+- Repo (#116 branch): `claudeknows/selflabel.py` (`steady`, `link_tracks`, `label_walk`), `claudeknows/discover.py` (`group_sightings`), `claudeknows/walks.py` (`drop_near_duplicates`),
+  `claudeknows/loop.py` (`run_loop`), `notebooks/daily_discovery.ipynb`.
+- Papers are judged from search results, not read in full.
+- Camera motion compensation, BoT-SORT: https://arxiv.org/abs/2206.14651 ; overlap fails at low sampling rates, UCMCTrack: https://arxiv.org/abs/2312.08952
+- Low frame rate: https://ieeexplore.ieee.org/document/11329201/ ; https://arxiv.org/abs/2511.20418 ; https://arxiv.org/abs/2612.14102
+- Self-training a detector from video with a tracker: https://arxiv.org/abs/1904.07305 ; separating camera from object movement for pseudo-labels, MoDA: https://arxiv.org/abs/2309.11711
+- NTIRE 2026: https://arxiv.org/abs/2604.11998 ; FARM: https://arxiv.org/abs/2606.15476 ; Werea-2-Depth: https://huggingface.co/GoktugD/Werea-2-Depth
+- RF-DETR releases (page partly read): https://github.com/roboflow/rf-detr/releases
+
 ## 2026-12-29
 
 **Summary.** Fourteen pull requests are open. I started from #115 (dev routine, 12-28), which contains all the others. Task 38 is done there; 39 is next and
