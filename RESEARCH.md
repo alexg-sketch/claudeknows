@@ -3,6 +3,65 @@
 Daily notes from the research advisor. The dev routine reads the roadmap tasks tagged
 `[research YYYY-MM-DD]`; this file holds the reasoning and sources behind them.
 
+## 2026-12-31
+
+**Summary.** No pull requests are open, so I started from `main` (everything up to #120 is merged). Yesterday brought the first real grow result: the new model was refused because
+keys fell from 36.7% to 31.4% on the gold set. Task 52 fixes one likely cause (no original photos to practise on). I checked the other half: **can a gold set of 31 photos tell a 5-point
+drop from luck? No.** In simulation, a new model that is exactly as good as the old one is refused about half to two thirds of the time. The check does catch large forgetting.
+I also found that small losses can add up unnoticed over several grow runs. **Task 44 gets one extra part (report only).** No new detector or metres model worth switching to was found.
+
+### Recommendations
+
+**1. Say how sure the gold check is, and watch for a slow slide (extra part (d2) in task 44, report only).**
+- Finding 1, the limits are smaller than the luck. I made pairs of made-up models and ran the real `average_precision` and `should_promote` on them. 31 photos in groups of 5 look-alikes, scores tuned
+  to be near the real keys score (keys about 41%; bottle 70% and shoes 59% are guesses). "Refused" is today's rule (3 points overall, 5 per object); the range covers three assumptions about how alike the two models' mistakes are:
+
+  | True change in keys | Refused, 31 photos | Refused, about 60 photos |
+  | --- | --- | --- |
+  | none (equally good) | 45-68% | 28-60% |
+  | 5 points worse | 66-77% | 61-73% |
+  | 11 points worse | 85-86% | 89-92% |
+  | 16 points worse | 92-97% | 97-99% |
+
+  With 120 photos (middle assumption only) equally good models were still refused 30% of the time. For keys alone, a drop of 5.2 points or more appeared in 18-29% of the equally good pairs.
+- What this means for yesterday: the drop may be real (there were 0 practice photos, a known cause of forgetting) or luck; the score alone cannot say. And if the next run, with task 52, is refused by a
+  few points, that does **not** prove task 52 failed.
+- Finding 2, slow slide: a new version is compared only with the version before it. Six runs that each lose 4.5 points on keys all pass the real `should_promote`: 36.7% -> 9.7%. Compared with
+  the first model, the second run would already be refused. Nothing has slid yet: no grow version has been accepted.
+- Finding 3, from reading the code: once `my_things.pt` exists, grow always continues from it, so later improvements of `detector.pt` by the learning loop never reach it. The new report line would show this.
+- How: see task 44, part (d2). It uses functions that already exist (`paired_differences`, `verdict`). The learning loop's own check (`decide`) already uses ranges and is not touched.
+- Evidence outside our code: 2026 detection papers use the same method, resampling whole clips instead of single photos because neighbouring photos are nearly identical, and warn that this does not include
+  luck in the training itself.
+- Expected gain: none in accuracy; it avoids wrong conclusions from a single number. Effort: ~50 lines + tests on top of task 44. Risk: very low. Licence: own code. Cost: one or two extra passes over 31 photos.
+- Limits: made-up models, not Alex's. I do not know how many keys are in the gold photos or how many videos they come from; with fewer videos the luck is larger. The range itself is rough with so few videos.
+  I tested the faults, not the new report, which is not built.
+
+### Considered but not recommended
+- **Wider limits (tested, see "For Alex to decide"):** they refuse fewer good models but let more forgetting through. More gold photos improve both.
+- **Blending old and new weights (WiSE-OD, WACV 2026):** mixes the model before and after training; reported to make detectors, Faster R-CNN included, hold up better on unusual pictures. A cheap idea against
+  forgetting, but its code page shows no licence and says the code is not out yet. The averaging itself is simple to write ourselves, except for the new objects' rows. Wait for a grow run with real practice photos first.
+- **DuET (2025):** merges models that learned different objects without old photos. Built for YOLO11 (AGPL) and RT-DETR; we have the old photos, so practising on them is simpler.
+- **Practice photos on small devices (indoor drones, Feb 2026):** methods became about equal once a quarter to half of the old photos were replayed. We replay 100-600, so if keys still drop with task 52, a larger share is the first thing to try.
+- **"Silent failures" in a small continual detector (Apr 2026, revised 26 Dec):** the authors traced much of their problem to three code faults and an unfair test, not to forgetting. A useful warning for reading our own scores.
+- **RF-DETR 1.14.3 (30 Dec):** bug fixes only. **easydetect 0.8.7 (6 Dec):** a wrapper around D-FINE, not a new model.
+- **Metres models:** still no new small one with a clear permissive licence. MonoManiac (Dec 2026) turned up; I did not check its size or licence.
+
+### For Alex to decide
+- **Should grow's limits be wider?** Same simulation, 31 photos: at 5 points overall / 10 per object, equally good models are refused 13-43% of the time (now 45-68%), but a real 16-point loss on keys is caught
+  78-80% of the time (now 92-96%). I would leave the limits alone for now and add gold photos when convenient: about 5 more short videos in new places, checked as a second batch next to the first, which stays
+  unchanged. That needs a small new task; say yes and I will plan it.
+- **Do task 44 sooner?** Useful before judging the next grow runs. I would still do 51, 47 and 48 first, as already suggested.
+- Still open: 51 first, then 47 and 48 (12-30, 12-23, 12-24), then 50 (12-26); task 46 sooner (12-22); licence of the metres model before selling (12-26); Sparrow for the Pi (12-24); SigLIP 2 for naming (12-13) and
+  as a third column in task 40 (12-16); a newer Qwen in the comparison (12-20); stricter promotion rule after task 44 (12-19). "Wait with grow until 49" is settled: 49 is done.
+
+### Sources
+- Repo (`main` at 304c1e6): `claudeknows/grow.py` (`grow`, `should_promote`, `score`), `claudeknows/detector.py` (`average_precision`, `paired_differences`), `claudeknows/retrain.py` (`decide`), PR #120 (the real keys scores).
+- arxiv.org could not be opened from this session; papers are judged from search results, not read in full.
+- Resampling whole clips: https://arxiv.org/abs/2612.03070 ; paired ranges on a small detection test: https://arxiv.org/abs/2609.29663 ; training luck is separate: https://arxiv.org/abs/2607.19535
+- WiSE-OD: https://arxiv.org/abs/2507.18925 ; code page read: https://github.com/heitorrapela/wiseod ; DuET: https://arxiv.org/abs/2506.21260
+- Indoor drones: https://arxiv.org/abs/2602.13440 ; silent failures: https://arxiv.org/abs/2604.09576 ; MonoManiac: https://arxiv.org/abs/2612.11021
+- RF-DETR releases (page partly read): https://github.com/roboflow/rf-detr/releases ; easydetect: https://pypi.org/project/easydetect/0.8.7/
+
 ## 2026-12-30
 
 **Summary.** Fifteen pull requests are open. I started from #116 (research 12-29), which contains all the others. I re-checked **task 41** (link sightings in
