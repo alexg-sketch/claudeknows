@@ -1,5 +1,45 @@
 # Progress log
 
+## 2027-01-01
+**This includes everything from PRs #121 and #122** (the two open research pull requests). Merging this one is enough; the others
+will close automatically. Today's branch started from #122, which already contains #121 and the latest `main`. `main` has all the
+code the roadmap marks as done.
+
+**Done: task 40, a fair test of a second way to recognise your things** (it only reports; nothing it does changes yet)
+- Why: the daily notebook recognises your named things with a "fingerprint" from a model called SigLIP, which was made for
+  matching pictures with words. Another model, DINOv2, was made for comparing pictures with each other, so it might tell your mug
+  from a similar cup more often. Nobody has measured that on your things.
+- **How it is tested:** for each thing you named, it takes the photos from one walk and looks for the closest match among
+  everything from your other walks. Right = the same name. It does this for SigLIP, for DINOv2 and for both together.
+- It uses photos already saved in your Drive, so things you named earlier count too.
+- **What you will see:** one extra line in the daily notebook, like "Recognising your things in another walk: SigLIP 41 of 48,
+  DINOv2 45 of 48, both 46 of 48: too close to call". It says "better" or "worse" only when luck is an unlikely explanation. With
+  fewer than 50 sightings or 10 different things it says "not enough yet".
+- It is on by default (`COMPARE_FINGERPRINTS` in the settings). If it fails, it says so and your questions still appear.
+- **Also:** each answer you give now remembers which photos it was about. Before, that link was lost for things you answered
+  "not a thing" or "don't care".
+- **Two changes from the research plan.** (1) DINOv2 normally looks only at the middle of a picture, which would cut the ends off
+  a bottle or a shoe; here it sees the whole thing, as SigLIP does. (2) DINOv2 is only downloaded once there is enough to compare.
+- **Not known yet:** which one is better. That needs your real photos.
+- Tests: 11 new, using made-up fingerprints. I also ran the DINOv2 loading code with the real library but random numbers in the
+  model, because the real model cannot be downloaded here. I did not run the notebook on Colab. All tests pass (420 passed, 2 skipped).
+
+**Next**
+- 51 (allow for camera movement in the learning loop). Task 41 is next on the list but needs 51 first. Then 41-50 and 53 in
+  roadmap order, unless you choose otherwise below.
+
+**For Alex to decide**
+- **Do task 53 before your next grow run?** I would. It is small. It fixes three faults in how the grow notebook uses the original
+  photos: small unlabelled bottles and shoes are taught as "nothing here", a new thing that once scored badly keeps a very strict
+  cut-off forever, and a lamp or mug visible in the original photos is also taught as "nothing here". Say "do 53 first" if you agree.
+- **Do tasks 47 and 48 right after 51?** Still open from 12-30. They fix distances that are off (upright iPhone photos come out
+  about 13% too close; objects cut off by the photo edge get a wrong distance). Say "47 and 48 after 51" if you agree.
+- Still open from earlier: "use the credits file" for the photographer split (12-18), SigLIP 2 for naming objects
+  (research 12-13).
+
+Authorship check (`git log --format='%h %an <%ae> | %cn <%ce> | %s'` on `main` and this branch): all commits by Claude
+(noreply@anthropic.com) or Alex (alexg-sketch, merged on GitHub).
+
 ## 2026-12-30 (grow fix)
 **Done: task 52, the grow notebook makes its own "don't forget" photos**
 - Why: today's grow run said "replay: 0 original photos". It is meant to practise on your original keys, bottle and shoe photos
