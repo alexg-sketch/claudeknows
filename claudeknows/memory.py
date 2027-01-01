@@ -183,12 +183,14 @@ class ObjectMemory:
 
     def set_same(self, pairs):
         """`pairs` {old name: name to keep}: merge them now, and use the kept name from now on.
-        Replaces the previous list. Returns the names that were merged."""
-        same = {}
+        Adds to the earlier list: a join is never undone, because the notebook starts each run with
+        an empty `SAME_THING`. A name that is already joined keeps its first join.
+        Returns the names that were merged."""
+        same = dict(self.data.get("same", {}))
         for old, new in pairs.items():
             old, new = clean_name(old), clean_name(new)
             new = same.get(new, new)
-            if old and new and old != new:  # equal: a circle (a -> b -> a)
+            if old and new and old != new and old not in same:  # equal: a circle (a -> b -> a)
                 same = {k: (new if v == old else v) for k, v in same.items()}
                 same[old] = new
         self.data["same"] = same

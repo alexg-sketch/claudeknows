@@ -34,6 +34,7 @@ from PIL import Image, ImageDraw
 
 OWL_MODEL = "google/owlv2-base-patch16-ensemble"  # same as autobox.OWL_MODEL
 SIGLIP_MODEL = "google/siglip-base-patch16-224"  # Apache-2.0
+DINO_MODEL = "facebook/dinov2-small"  # Apache-2.0; only compared with SigLIP (fingerprints.py)
 VOCAB_FILE = Path(__file__).resolve().parent / "vocab" / "household.txt"
 OPEN_IMAGES_NAMES = "https://storage.googleapis.com/openimages/v7/oidv7-class-descriptions-boxable.csv"
 PROMPT = "a photo of a {}."
@@ -190,6 +191,33 @@ def siglip_model(model_name=SIGLIP_MODEL, device=None):
     scale = float(model.logit_scale.exp()) if hasattr(model, "logit_scale") else 100.0
     bias = float(model.logit_bias) if hasattr(model, "logit_bias") else 0.0
     return embed_images, embed_texts, scale, bias
+
+
+def dino_model(model_name=DINO_MODEL, device=None):
+    """Load DINOv2 (Colab only). Returns embed_images(list of PIL) -> unit-length rows.
+
+    Pictures are squeezed to a square, as SigLIP's own preparation does. DINOv2's standard preparation
+    keeps only the middle square, which would cut the ends off a bottle or a shoe."""
+    import torch
+    from transformers import AutoImageProcessor, AutoModel
+    device = device or ("cuda" if torch.cuda.is_available() else "cpu")
+    processor = AutoImageProcessor.from_pretrained(model_name)
+    model = AutoModel.from_pretrained(model_name).to(device).eval()
+    if str(device).startswith("cuda"):
+        model = model.half()
+
+    def embed_images(images, batch=32):
+        out = []
+        for i in range(0, len(images), batch):
+            square = [im.convert("RGB").resize((224, 224), Image.BICUBIC) for im in images[i:i + batch]]
+            pixels = processor(images=square, do_resize=False, do_center_crop=False,
+                               return_tensors="pt")["pixel_values"].to(device, model.dtype)
+            with torch.no_grad():
+                x = model(pixel_values=pixels).last_hidden_state[:, 0].float()
+            out.append((x / x.norm(dim=-1, keepdim=True)).cpu().numpy())
+        return np.concatenate(out) if out else np.zeros((0, 1), np.float32)
+
+    return embed_images
 
 
 def guess_names(image_vecs, name_vecs, names, k=3, scale=100.0):
