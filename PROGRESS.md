@@ -24,6 +24,8 @@ code the roadmap marks as done.
 - Tests: 11 new, using made-up fingerprints. I also ran the DINOv2 loading code with the real library but random numbers in the
   model, because the real model cannot be downloaded here. I did not run the notebook on Colab. All tests pass (420 passed, 2 skipped).
 
+**Review fix (Claude's review, Jan 1): `SAME_THING` joins now last.** The daily notebook starts every run with `SAME_THING = {}`, and that emptied the list of joined names, so after one day a new "coffee mug" answer was saved as "coffee mug" again instead of "mug". Joins are now added to the saved list and never undone, as the notebook says. Tests: 1 new, 1 adjusted.
+
 **Next**
 - 51 (allow for camera movement in the learning loop). Task 41 is next on the list but needs 51 first. Then 41-50 and 53 in
   roadmap order, unless you choose otherwise below.
