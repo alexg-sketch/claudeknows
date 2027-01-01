@@ -12,8 +12,8 @@ code the roadmap marks as done.
 - **How it is tested:** for each thing you named, it takes the photos from one walk and looks for the closest match among
   everything from your other walks. Right = the same name. It does this for SigLIP, for DINOv2 and for both together.
 - It uses photos already saved in your Drive, so things you named earlier count too.
-- **What you will see:** one extra line in the daily notebook, like "Recognising your things in another walk: SigLIP 41 of 48,
-  DINOv2 45 of 48, both 46 of 48: too close to call". It says "better" or "worse" only when luck is an unlikely explanation. With
+- **What you will see:** one extra line in the daily notebook, like "Recognising your things in another walk: SigLIP 51 of 58,
+  DINOv2 55 of 58, both 55 of 58: too close to call". It says "better" or "worse" only when luck is an unlikely explanation. With
   fewer than 50 sightings or 10 different things it says "not enough yet".
 - It is on by default (`COMPARE_FINGERPRINTS` in the settings). If it fails, it says so and your questions still appear.
 - **Also:** each answer you give now remembers which photos it was about. Before, that link was lost for things you answered
