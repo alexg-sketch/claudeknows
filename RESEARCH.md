@@ -3,6 +3,58 @@
 Daily notes from the research advisor. The dev routine reads the roadmap tasks tagged
 `[research YYYY-MM-DD]`; this file holds the reasoning and sources behind them.
 
+## 2027-01-01
+
+**Summary.** PR #121 (research 12-31) is open, so I started from it; `main` has nothing newer. I checked how `grow.py` uses the original practice photos, which task 52 makes available for the first time.
+**Three faults: two reproduced with the real code, one read from it.** Small unlabelled bottles and shoes are taught as "nothing here", a new thing's strict cut-off never goes away, and named things visible in
+the old photos are taught as background. One new task (**53**) fixes all three. It also corrects my own note of 12-14. No new detector or metres model worth switching to was found.
+
+### Recommendations
+
+**1. Use the original practice photos correctly (new task 53).**
+- Fault A, lost ignore list (reproduced): task 29s lists small or grouped bottles and shoes that have no box, so they can be painted over. `pick_replay` passes on only the boxes. In a made-up saved set, 16 ignore boxes on
+  8 photos went in and 0 came out, and the same photo was trained on differently from the main recipe with painting on. By 29s's count, 47% of the shoe photos have such small shoes. An older saved
+  set without the list is also never given one here; only the learning loop does that.
+- How much A matters: probably little by itself. Painting is off by default in the main recipe, so the current detector may have learned from the same unpainted shoes. This is not an explanation for the keys drop of 12-30
+  (that run had no practice photos at all, and the lists are for bottles and shoes).
+- Fault B, the strict cut-off sticks (reproduced): a new thing that scores under 30% on its held-back day is only reported at 90% certainty or more. I ran the real `grow` three times with set scores of 10%, 90% and 90%: the cut-off
+  stayed 0.9 each time, and the log kept saying "not reliable yet". So a thing that starts badly and is then learned well would stay nearly invisible, also on the Pi (`export_pi` copies the cut-offs).
+- Fault C, named things in old photos (from reading the code, size unknown): the original photos have boxes for bottle, keys and shoes only. On 12-14 I wrote that they "hold no new things, so nothing is mislabelled".
+  **That was wrong:** the set includes Alex's own videos, filmed in the same rooms as his named things. The new photos say "this is a lamp", the old ones "nothing here". The paper on Augmented Box Replay (ICCV 2023) describes exactly
+  this and calls it "foreground shift". It would hurt the new things, not keys.
+- How common is C? In Open Images' validation list, only 2% of bottle photos (207) and 3% of footwear photos (1,907) have a box for any of 15 household things I picked (mug, lamp, chair, table...). That is a lower bound, because
+  Open Images does not box everything visible. Alex's own videos are likely worse, and keys photos lean on them, but I cannot see those. The new log line will count it.
+- Why paint and not label: OWLv2 finds "a lamp", not "Alex's lamp". A wrong painted patch costs little; a wrong label teaches a mistake.
+- Expected gain: B is certain when it applies; A and C are modest, and no accuracy number is promised. Effort: ~90 lines + tests. Risk: low (the gold check is unchanged). Cost: one OWLv2 pass over 100-600 photos, likely minutes on a
+  Colab GPU, not measured. Licence: own code; OWLv2 is Apache-2.0 and already used.
+- Limits: tiny generated photos and set scores, no real training. I did not measure how much accuracy A or C costs. The fix is not built.
+- How: see task 53.
+
+### Considered but not recommended
+- **Storing only cut-out objects instead of whole old photos (Augmented Box Replay):** avoids fault C by pasting old objects into new photos. Whole photos keep the real surroundings, and we have room for them. I did not find its licence.
+- **Practising only the last, naming part of the detector (arXiv 2502.05540, 2025):** reports that in this type of detector (Faster R-CNN) forgetting sits mostly in the part that names the object, not the part that places the box. Worth a small
+  experiment if keys still drop with real practice photos; not before.
+- **Order of learning (arXiv 2612.37957, Dec 2026):** a search summary says the order in which a detector sees new places can matter as much as the method. Alex names things as they come, so nothing to change.
+- **Small metres models:** nothing new since RePDepth (12-27), which still shows no downloadable weights.
+- **RF-DETR 1.14.3 (30 Dec):** still the newest; nothing to change.
+- **DEIMv2, licence warning:** its page says "DEIMv2 License" and asks commercial users to get in touch, and one overview says commercial use is not allowed. Earlier notes listed it as an open option; treat it as **not** cleared for commercial use. I could not
+  open the licence text itself.
+
+### For Alex to decide
+- **Do 53 before the next grow run?** I would: it is small. Without an answer the dev routine keeps the roadmap order.
+- **Drop DEIMv2 from the list of possible future detectors?** I would, because of its licence. RF-DETR (Nano to Large) and D-FINE remain.
+- Still open: 51 first, then 47 and 48 (12-30, 12-23, 12-24), then 50 (12-26); more gold photos, wider grow limits and task 44 sooner (12-31); task 46 sooner (12-22); licence of the metres model before selling (12-26); Sparrow for the Pi
+  (12-24); SigLIP 2 for naming (12-13) and as a third column in task 40 (12-16); a newer Qwen in the comparison (12-20); stricter promotion rule after task 44 (12-19).
+
+### Sources
+- Repo (#121 branch, code as in `main` at 304c1e6): `claudeknows/grow.py` (`pick_replay`, `original_photos`, `det_samples`, `grow`), `claudeknows/loop.py` (`ensure_ignore_boxes`), `claudeknows/detection_data.py` (`paint_mask`), `claudeknows/owlquery.py` (`owl_forward`).
+- Open Images validation boxes: https://storage.googleapis.com/openimages/v5/validation-annotations-bbox.csv
+- arxiv.org could not be opened from this session; papers are judged from search results, not read in full.
+- Augmented Box Replay: https://arxiv.org/abs/2307.12427 ; where forgetting sits: https://arxiv.org/abs/2502.05540 ; order of learning: https://arxiv.org/abs/2612.37957
+- RePDepth page read again: https://github.com/Kai-Yin-UoA/RePDepth
+- RF-DETR releases (page partly read): https://github.com/roboflow/rf-detr/releases
+- DEIMv2 page read: https://github.com/Intellindust-AI-Lab/DEIMv2 ; licence overview (search result): https://robotinaction.tech/model-licenses.html
+
 ## 2026-12-31
 
 **Summary.** No pull requests are open, so I started from `main` (everything up to #120 is merged). Yesterday brought the first real grow result: the new model was refused because
