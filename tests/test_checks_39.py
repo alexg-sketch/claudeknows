@@ -250,8 +250,20 @@ def test_same_thing_chains_and_circles(tmp_path):
     mem = ObjectMemory(tmp_path / "other")
     mem.set_same({"a": "b", "b": "a"})
     assert mem.resolve("a") == "b" and mem.resolve("b") == "b"
-    mem.set_same({})
-    assert mem.resolve("a") == "a"
+    mem.set_same({})  # the next run, with SAME_THING back to {}
+    assert mem.resolve("a") == "b" and mem.resolve("b") == "b"
+
+
+def test_same_thing_lasts_after_the_setting_is_empty_again(tmp_path):
+    mem = memory_with(tmp_path, "coffee mug", "mug")
+    assert mem.set_same({"coffee mug": "mug"}) == ["coffee mug"]
+    mem.save()
+    mem = ObjectMemory(mem.folder)
+    assert mem.set_same({}) == [] and mem.resolve("coffee mug") == "mug"
+    mem.set_same({"coffee mug": "cup"})  # already joined: keeps its first join
+    assert mem.resolve("coffee mug") == "mug"
+    mem.set_same({"mug": "cup"})  # later joins follow on
+    assert mem.resolve("coffee mug") == "cup" and mem.names() == ["cup"]
 
 
 # ------------------------------------------------------------------ log and old files

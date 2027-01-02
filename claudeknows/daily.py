@@ -341,7 +341,9 @@ def answer(store, qid, kind, name=None, mem=None):
     log_path = store / "answers.jsonl"
     with open(log_path, "a") as f:
         row = {"id": qid, "kind": kind, "name": name, "guesses": q["guesses"],
-               "time": time.strftime("%Y-%m-%d %H:%M")}
+               "time": time.strftime("%Y-%m-%d %H:%M"), "walk": q.get("walk"),
+               # the only link to these photos after "not a thing" / "don't care" (task 40)
+               "sightings": [{k: s[k] for k in ("frame", "box", "also") if k in s} for s in q["sightings"]]}
         row.update({k: q[k] for k in ("maybe_known", "audit", "sim", "margin") if q.get(k) is not None})
         if q.get("picks"):
             row["picks"] = q["picks"]
@@ -436,7 +438,7 @@ def write_phone_quiz(store, lib=None):
                 (qdir / name).write_bytes(lib["thumbs"][j])
             web.append(name)
         out.append({"id": q["id"], "text": question_text(q), "why": q.get("why", ""), "guesses": q["guesses"],
-                    "percent": shown_percent(q), "picked_by": picked_by(q), "seen_in": q["seen_in"], "walk": q["walk"],
+                    "percent": shown_percent(q), "picked_by": picked_by(q), "seen_in": q["seen_in"], "walk": q.get("walk"),
                     "object": f"{q['id']}_object.jpg", "where": f"{q['id']}_where.jpg", "web": web})
     quiz = {"made": time.strftime("%Y-%m-%d %H:%M"), "answers_prefix": ANSWERS_PREFIX,
             "questions": out}
