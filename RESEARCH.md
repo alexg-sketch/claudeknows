@@ -3,6 +3,67 @@
 Daily notes from the research advisor. The dev routine reads the roadmap tasks tagged
 `[research YYYY-MM-DD]`; this file holds the reasoning and sources behind them.
 
+## 2027-01-02
+
+**Summary.** Three pull requests are open; I started from the newest, #123 (dev routine, Jan 1), which contains #121 and #122. Eleven tasks wait (41-48, 50, 51, 53), so I add **no new task**. I looked for
+new detectors, metres models and small-data methods and found nothing worth switching to. Then I re-checked the plan for **task 42** (robot filming) against the camera software's own code and a small test.
+**The plan had a limit the robot's camera cannot reach, and a blur check that misses medium smears. Task 42 is corrected.**
+
+### Recommendations
+
+**1. Correct the plan for task 42 before it is built.**
+- Fault 1, a shutter limit that does nothing below 18 ms. The plan capped the shutter time at 16 ms and said "lower = sharper". The cap works by limiting the time per frame, and that cannot go below the camera's
+  own minimum. For the camera in `hardware/README.md` (Camera Module 3 Wide), calculated from its driver: 17.85 ms in the half-size mode I expect to be used, 69.7 ms in the full-size mode. Smaller values are raised
+  silently. So 16 would have become 17.85 (harmless), but 8 would too, and in the full-size mode there would be almost no cap. Now: 18 by default, and the log says which limit is really in use.
+- Still worth doing: without a cap the camera's normal programme may use up to 66.7 ms, about 4 times longer.
+- Fault 2, one fixed blur cut-off misses medium smears. On 24 drawn scenes with added grain (share of photos kept as "sharp"):
+
+  | Sideways smear in the saved 960 px photo | Today (full-size check) | Plan (256 px check): busy / medium / plain scene |
+  | --- | --- | --- |
+  | none | 100% | 100% / 100% / 88% |
+  | about 7 px | 100% | 100% / 100% / 25% |
+  | about 20 px | 100% | 100% / 50% / 12% |
+  | about 40 px | 100% | 100% / 38% / 0% |
+
+- This also corrects my note of 12-18, that the robot "will probably throw away nearly all of its photos". Without grain that holds (these scenes score 5-55, limit 60). With grain, as in a dim room, the opposite
+  happens: grain alone passes the check and every smeared photo is kept. Either way the check is broken.
+- Fix: take 3 shots per second and save the sharpest, as phone videos already do (task 29i). Comparing shots of the same scene needs no cut-off. In a simulated hand-carried walk (120 moments per row):
+
+  | Average smear in the saved photo | One shot | Sharpest of 3 | Best possible |
+  | --- | --- | --- | --- |
+  | no cap (66.7 ms) | 12.3 px | 6.8 px | 6.8 px |
+  | cap 17.85 ms, twice the grain | 3.2 px | 1.8 px | 1.6 px |
+
+- Fault 3, a side effect: `pi/recognise.py` uses the same camera function and expects only a picture. The plan would have changed what it returns and broken live recognition. Now kept separate.
+- Fault 4, a test that could fail for no reason: "blur of strength 8 is rejected" was untrue in 3 of 8 busy scenes. Strength 16 was rejected in all 16 I tried.
+- Expected gain: clearly less smear in robot photos, so better boxes and fingerprints later. No accuracy number promised. Effort: ~70 lines + tests (was 40). Risk: low. Licence: own code; picamera2 is BSD-2-Clause, already used.
+- Limits: drawn scenes; walking speed, grain and the three shots being independent are my guesses. Nothing ran on a real Pi or camera. I read the driver's 6.12 version; which mode the camera picks is an expectation, which is why the log must say it.
+- When: only matters once the robot films, so 51, 47, 48 and 53 stay more useful first.
+- How: see task 42.
+
+### Considered but not recommended
+- **Switching on autofocus for the robot camera:** the scripts never ask for it, so focus stays fixed (the camera's settings file lists 1 metre as its default). By a rough lens calculation that is sharp enough from about 35 cm to
+  the far wall at the size we save. Only worth it if the robot must see things closer than that.
+- **The camera's fastest mode (8.3 ms limit):** less smear, but it uses only the middle part of the picture and would waste the wide lens.
+- **DINOv3 for recognising things:** in a study of near-identical statues it wrongly accepted unknown ones 7.7% of the time against DINOv2's 19.6%, when 90% of known ones must pass. Interesting, but it has Meta's own licence. It does
+  show what task 40 does not measure: how often a **stranger** is taken for a known thing. Check that before any switch of fingerprint.
+- **H2-DETR (Dec 2026):** a fast detector said to help with small objects. I could not confirm code or licence. Watch.
+- **RF-DETR 1.14.3 (30 Dec):** still the newest; no licence change in the notes I read.
+- **RePDepth (tiny metres model, MIT code):** still no downloadable weights on its page. No other new small metres model with a clear permissive licence turned up.
+
+### For Alex to decide
+- Nothing new. Still open: 53 before the next grow run, drop DEIMv2 (01-01); 51 first, then 47 and 48 (12-30, 12-23, 12-24), then 50 (12-26); more gold photos, wider grow limits and task 44 sooner (12-31); task 46 sooner (12-22);
+  licence of the metres model before selling (12-26); Sparrow for the Pi (12-24); SigLIP 2 for naming (12-13) and as a third column in the task 40 report (12-16); a newer Qwen in the comparison (12-20); stricter promotion rule after
+  task 44 (12-19).
+
+### Sources
+- Repo (#123 branch at 68bc041): `pi/record.py`, `pi/recognise.py`, `claudeknows/frames.py` (`blur_score`, `BEST_OF`), `hardware/README.md`.
+- Camera software, code read: https://github.com/raspberrypi/libcamera (`src/ipa/rpi/common/ipa_base.cpp` `applyFrameDurations`, `src/libcamera/control_ids_core.yaml`, `src/ipa/rpi/pisp/data/imx708_wide.json`,
+  `src/ipa/rpi/controller/rpi/af.cpp`); https://github.com/raspberrypi/picamera2 (`picamera2/picamera2.py`); camera driver: https://github.com/raspberrypi/linux/blob/rpi-6.12.y/drivers/media/i2c/imx708.c
+- arxiv.org could not be opened from this session; papers are judged from search results, not read in full.
+- Statues, unknown ones: https://arxiv.org/abs/2611.27490 ; H2-DETR: https://arxiv.org/abs/2612.14489
+- RF-DETR releases (page partly read): https://github.com/roboflow/rf-detr/releases ; RePDepth page read: https://github.com/Kai-Yin-UoA/RePDepth
+
 ## 2027-01-01
 
 **Summary.** PR #121 (research 12-31) is open, so I started from it; `main` has nothing newer. I checked how `grow.py` uses the original practice photos, which task 52 makes available for the first time.
